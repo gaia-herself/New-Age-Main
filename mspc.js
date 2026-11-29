@@ -9,7 +9,7 @@ const DIVIDER = '─────────────────────
 
 const runBurnEnergy = require('./burn-energy.js');
 const runFashionMagazine = require('./fashion-magazine.js');
-const runSlotsEvent = require('./Slots.js');
+const runSlotsEvent = require('./slots-event.js');
 const runFurnitureScript = require('./furniture.js');
 const runDailyTasks = require('./daily-tasks.js');
 const runBoyfriendKiss = require('./bfk.js');
@@ -84,6 +84,7 @@ const scripts = [
   { name: 'Guild Attack', fn: runGuildAttack, alwaysRun: true },
   { name: 'Guild Show', fn: runGuildShow, alwaysRun: true },
   { name: 'Apartment Income', fn: runApartment, alwaysRun: true },
+  { name: 'Slots Event', fn: runSlotsEvent, alwaysRun: true },
   { name: 'Maps Event', fn: runMapsEvent, alwaysRun: true },
   { name: 'Teleport Activation', fn: runTeleport, alwaysRun: true },
   { name: 'Teleport Live', fn: runTeleportLive, alwaysRun: true },
