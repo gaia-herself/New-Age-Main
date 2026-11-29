@@ -31,6 +31,7 @@ const runMemoryLive = require('./memory-live.js');
 const runMemoryActivation = require('./memory-activation.js');
 const runOutfitBuyer = require('./outfit-buyer.js');
 const runMapsEvent = require('./maps-event.js');
+const runDailyWheel = require('./daily-wheel.js');
 
 
 
@@ -77,6 +78,7 @@ function setTicketReserve(value) {
 
 const scripts = [
 
+  { name: 'Daily Wheel', fn: runDailyWheel, alwaysRun: true },
   { name: 'Burn Energy', fn: runBurnEnergy, alwaysRun: true, skipWhenExtra: true },
   { name: 'Claim Duel Rewards', fn: runClaimRewards, alwaysRun: true },
   { name: 'Daily Tasks', fn: runDailyTasks, alwaysRun: true },
