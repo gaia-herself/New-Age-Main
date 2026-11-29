@@ -8,6 +8,11 @@ on:
         required: false
         default: 'false'
         type: string
+      maps_config:                                                              # NEW
+        description: 'Maps event list (JSON, sent by the trigger GAS). Leave empty to switch maps off.'   # NEW
+        required: false                                                         # NEW
+        default: ''                                                             # NEW
+        type: string                                                            # NEW
 
 jobs:
   run-mspc:
@@ -62,6 +67,7 @@ jobs:
           BOARD_URL: ${{ secrets.BOARD_URL }}
           BOARD_PASSWORD: ${{ secrets.BOARD_PASSWORD }}
           RUN_EXTRA: ${{ github.event.inputs.run_extra || 'false' }}
+          MAPS_CONFIG: ${{ github.event.inputs.maps_config || '' }}             # NEW
 
       - name: 🖼️ Upload error screenshots if failed
         if: failure()
