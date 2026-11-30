@@ -32,6 +32,7 @@ const runMemoryActivation = require('./memory-activation.js');
 const runOutfitBuyer = require('./outfit-buyer.js');
 const runMapsEvent = require('./maps-event.js');
 const runDailyWheel = require('./daily-wheel.js');
+const runBlocksEvent = require('./blocks-event.js');
 
 
 
@@ -92,6 +93,7 @@ const scripts = [
   { name: 'Teleport Live', fn: runTeleportLive, alwaysRun: true },
   { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
   { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: true },
+  { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
   { name: 'Outfit Buyer', fn: runOutfitBuyer, alwaysRun: true },
   { name: 'Furniture Script', fn: runFurnitureScript, alwaysRun: true },
   { name: 'Stats and Achievements', fn: runStatsAndAchievements, alwaysRun: true },
