@@ -1,0 +1,882 @@
+// ================================================================
+// 🧩 BLOCKS EVENT (live + flashback): requests only, no clicking on the page
+// ================================================================
+//
+// 1) every live blocks event in the header is played
+// 2) every active blocks flashback in the header is played
+// 3) if there is no blocks flashback and the flashback slot is empty:
+//    activate the FIRST free blocks flashback of the game's list, then play it
+//    (another flashback type in the slot -> nothing is activated)
+//
+// Playing: needs 1 life to enter (lives are NEVER bought). Enters the first unlocked,
+// unfinished zone, plays it, and leaves it (free) when clicks are used up and an item
+// is still open. Then, if a life is left, enters the same zone again (new board, full clicks).
+// The game closes a zone by itself when every item is done and deactivates a finished
+// flashback by itself, so this script never does either.
+//
+// Clicks: a beam search over click sequences on the blocks that EXIST right now. A click removes a
+// group and the known blocks above it drop exactly; new top cells are never guessed.
+// Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
+// must cover every block the item still needs, using blocks already on the board.
+// Allowed bombs per item depend on rewards owned in the event: 1-10 -> 1, 11-20 -> 2, ... max 5.
+// A 5-pack is bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
+// Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
+// ================================================================
+
+module.exports = async function runBlocksEvent(page) {
+
+  const T0 = Date.now();
+
+  const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
+  const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
+
+  const EMERALD_FLOOR = 100;        // a bomb pack is only bought if emeralds after paying stay at or above this
+  const MAX_BOMB_CAP = 5;           // hard maximum of certain bombs per item
+  const BEAM_W = 150;               // sequences kept at every depth of the search
+  const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
+  const SEARCH_BUDGET_MS = 25000;   // safety cap of thinking time per search
+  const SOFT_DEADLINE_MS = 60 * 60 * 1000;     // after this, a narrower search
+  const NEW_ZONE_DEADLINE_MS = 85 * 60 * 1000; // after this, no new zone is entered
+  const SWITCH_MARGIN = 400;        // another item must be this much better to take over the aim
+  const MAX_MOVES = 80;
+  const MAX_ROUNDS = 40;
+
+  const R = 10, C = 10, N = 100, E = 255;
+  const NAMES = ['red', 'purple', 'yellow', 'green', 'blue', 'orange'];
+  const CI = { red: 0, purple: 1, yellow: 2, green: 3, blue: 4, orange: 5 };
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const sum = n => { let s = 0; for (let i = 0; i < 6; i++) s += n[i]; return s; };
+  const needTxt = n => NAMES.map((nm, i) => n[i] > 0 ? n[i] + ' ' + nm : '').filter(Boolean).join(' + ') || 'nothing';
+  // GitHub hides square brackets in logs, so swap them for round ones
+  const safeText = obj => JSON.stringify(obj).replace(/\[/g, '(').replace(/\]/g, ')');
+
+
+  // ==============================================================
+  // 🆓 "IS THIS ACTIVATION FREE?" CHECK (same rule as teleport/maps)
+  // ==============================================================
+
+  function isFreeActivation(e) {
+    const p = e.activation_price;
+    if (Array.isArray(p)) return p.length === 0;
+    if (p && typeof p === 'object') return ['credits', 'emeralds', 'dollars'].every(k => !(Number(p[k]) > 0));
+    return false;
+  }
+
+
+  // ==============================================================
+  // 🔑 AUTH TOKEN + GRAPHQL HELPERS (one request at a time, 60 s timeout)
+  // ==============================================================
+
+  async function getAuthToken() {
+    return await page.evaluate(() => {
+      const candidateKeys = ['token', 'authToken', 'auth_token', 'jwt', 'access_token', 'accessToken'];
+      for (const key of candidateKeys) {
+        const val = localStorage.getItem(key);
+        if (val && val.length > 10) return val;
+      }
+      const re = /eyJ[\w-]+\.[\w-]+\.[\w-]+/;
+      for (const store of [localStorage, sessionStorage]) {
+        for (let i = 0; i < store.length; i++) {
+          const m = (store.getItem(store.key(i)) || '').match(re);
+          if (m) return m[0];
+        }
+      }
+      return null;
+    });
+  }
+
+  async function runGraphQL({ operationName, query, variables }) {
+    const token = await getAuthToken();
+    return await page.evaluate(
+      async ({ operationName, query, variables, token, url }) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 60000);
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              operationName,
+              query,
+              variables,
+              extensions: { clientLibrary: { name: '@apollo/client', version: '4.0.5' } }
+            })
+          });
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      { operationName, query, variables, token, url: GRAPHQL_URL }
+    );
+  }
+
+  function gqlCheck(res, label) {
+    if (!res) throw new Error(`${label}: empty reply.`);
+    if (res.errors) throw new Error(`${label}: GraphQL errors ${JSON.stringify(res.errors).slice(0, 300)}`);
+    return res.data;
+  }
+
+
+  // ==============================================================
+  // 📜 QUERIES / MUTATIONS (trimmed, all used before in the console tests)
+  // ==============================================================
+
+  const ZF = 'id is_completed is_active map available_clicks rewards{regular{id owned_amount color_blocks_info{color needed owned}}} lady_boosters{bomb color_bomb hammer}';
+  const PACKS = 'boosters_packs{bomb{id amount price{credits emeralds dollars}}}';
+
+  const STATS_QUERY = 'query getLadyGlobalData { main { LadyStatsInfo { emeralds credits dollars fashion_points } } }';
+
+  const EVENT_QUERY =
+    'query BlocksEventData($eventId: Int!){blocks{EventInfo(eventId:$eventId){id title is_flashback can_be_played active_zone_id ' +
+    'total_rewards_count{total owned} enter_zone_info{lives_amount max_lives_amount timeleft_until_next_free_life} ' +
+    'zones_info{id name is_locked is_completed is_active} zone_info{' + ZF + ' ' + PACKS + '}}}}';
+
+  const ENTER_QUERY =
+    'mutation EnterZone($eventId: Int!, $zoneId: Int!){blocks{EnterZoneMutation(eventId:$eventId,zoneId:$zoneId){status message ' +
+    'zone_info{' + ZF + ' ' + PACKS + '} enter_zone_info{lives_amount max_lives_amount}}}}';
+
+  const EXIT_QUERY =
+    'mutation ExitZone($eventId: Int!, $zoneId: Int!){blocks{ExitZoneMutation(eventId:$eventId,zoneId:$zoneId){status message}}}';
+
+  const CLICK_QUERY =
+    'mutation ClickBlock($eventId: Int!, $zoneId: Int!, $positionX: Int!, $positionY: Int!, $booster: String!){blocks{ClickBlockMutation(' +
+    'eventId:$eventId,zoneId:$zoneId,positionX:$positionX,positionY:$positionY,booster:$booster){status message lady_stats{emeralds credits} zone_info{' + ZF + '}}}}';
+
+  const BUY_QUERY =
+    'mutation BuyBoosterPack($eventId: Int!, $booster: String!, $packId: Int!){blocks{BuyBoosterPackMutation(eventId:$eventId,booster:$booster,packId:$packId){' +
+    'status message lady_stats{emeralds credits} lady_boosters{bomb color_bomb hammer}}}}';
+
+
+  async function getStats() {
+    const res = await runGraphQL({ operationName: 'getLadyGlobalData', query: STATS_QUERY, variables: {} });
+    const data = gqlCheck(res, 'Stats read');
+    const s = data && data.main && data.main.LadyStatsInfo;
+    const emeralds = Number(s && s.emeralds);
+    const credits = Number(s && s.credits);
+    if (!Number.isFinite(emeralds) || !Number.isFinite(credits)) throw new Error('Could not read emeralds / diamonds from the game.');
+    return { emeralds, credits };
+  }
+
+
+  // ==============================================================
+  // 🧭 HEADER READER (live / active flashback / empty slot)
+  // ==============================================================
+
+  async function readHeader() {
+    await page.goto('https://v3.g.ladypopular.com/guild.php', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const header = await page.evaluate(() => {
+      const root = document.querySelector('#header-events-container');
+      if (!root) return null;
+      const banners = [...root.querySelectorAll('.header-event-banner')].map(li => {
+        const m = (li.className || '').match(/event-type-([a-z_]+)/);
+        const title = li.querySelector('.item-title');
+        return {
+          id: Number(li.getAttribute('data-id')),
+          isFb: li.getAttribute('data-is_flashback') === '1',
+          type: m ? m[1] : '',
+          title: title ? title.textContent.trim() : ''
+        };
+      });
+      const emptyEventSlot = root.querySelectorAll('.header-banner-empty-flashback-js.event_types').length > 0;
+      return { banners, emptyEventSlot };
+    });
+    if (!header) throw new Error('Could not read the events header.');
+    return header;
+  }
+
+
+  // ==============================================================
+  // 🧱 BOARD LOGIC (rules proven against real boards, about 270 moves)
+  // ==============================================================
+
+  const seen = new Uint8Array(N), stk = new Int16Array(N), mask = new Uint8Array(N);
+
+  function findGroups(board) {
+    seen.fill(0);
+    const groups = [];
+    for (let i = 0; i < N; i++) {
+      const col = board[i];
+      if (seen[i] || col === E) continue;
+      let sp = 0, rs = 0;
+      const cells = [];
+      stk[sp++] = i; seen[i] = 1;
+      while (sp > 0) {
+        const j = stk[--sp]; cells.push(j);
+        const r = (j / C) | 0, c = j - r * C; rs += r; let k;
+        if (r > 0)     { k = j - C; if (!seen[k] && board[k] === col) { seen[k] = 1; stk[sp++] = k; } }
+        if (r < R - 1) { k = j + C; if (!seen[k] && board[k] === col) { seen[k] = 1; stk[sp++] = k; } }
+        if (c > 0)     { k = j - 1; if (!seen[k] && board[k] === col) { seen[k] = 1; stk[sp++] = k; } }
+        if (c < C - 1) { k = j + 1; if (!seen[k] && board[k] === col) { seen[k] = 1; stk[sp++] = k; } }
+      }
+      if (cells.length >= 2) groups.push({ color: col, cells, avgR: rs / cells.length });
+    }
+    return groups;
+  }
+
+  // remove cells, the known blocks above fall straight down; the new top cells stay UNKNOWN (E) and are never guessed
+  function applyClick(board, cells) {
+    const nb = new Uint8Array(N);
+    mask.fill(0);
+    for (const j of cells) mask[j] = 1;
+    for (let c = 0; c < C; c++) {
+      let w = R - 1;
+      for (let r = R - 1; r >= 0; r--) { const j = r * C + c; if (!mask[j]) { nb[w * C + c] = board[j]; w--; } }
+      for (; w >= 0; w--) nb[w * C + c] = E;
+    }
+    return nb;
+  }
+
+  const bombCells = (r, c) => {
+    const out = [];
+    for (let a = Math.max(0, r - 1); a <= Math.min(R - 1, r + 1); a++)
+      for (let b = Math.max(0, c - 1); b <= Math.min(C - 1, c + 1); b++) out.push(a * C + b);
+    return out;
+  };
+
+  // ---- CERTAIN BOMB CHAIN ----
+  // Spots are full 3x3 squares (centre not on the edge: edge behaviour is not verified).
+  // Two spots are compatible when they do not overlap and, if they share columns, one lies entirely
+  // below the other. Fired from top to bottom, a bomb only disturbs blocks above and beside its own
+  // squares, so every later spot is still exactly what we see now. Unknown cells are never counted.
+  function findChain(board, need, maxLen, budget) {
+    const cand = [];
+    for (let r = 1; r <= R - 2; r++) {
+      for (let c = 1; c <= C - 2; c++) {
+        const cnt = [0, 0, 0, 0, 0, 0];
+        for (let a = r - 1; a <= r + 1; a++) for (let b = c - 1; b <= c + 1; b++) { const v = board[a * C + b]; if (v !== E) cnt[v]++; }
+        let g = 0;
+        for (let k = 0; k < 6; k++) g += Math.min(cnt[k], need[k] > 0 ? need[k] : 0);
+        if (g > 0) cand.push({ r, c, cnt, g });
+      }
+    }
+    cand.sort((a, b) => (b.g - a.g) || (a.r - b.r));
+    const top = cand.slice(0, 22);
+    const compat = (a, b) => Math.abs(a.c - b.c) > 2 || Math.abs(a.r - b.r) >= 3;
+    let steps = 0;
+    const lim = budget || 20000;
+
+    const rec = (start, chosen, rem, len) => {
+      if (++steps > lim) return null;
+      const s = sum(rem);
+      if (s === 0) return chosen;
+      if (len === 0 || s > len * 9) return null;
+      for (let i = start; i < top.length; i++) {
+        const sp = top[i];
+        if (!chosen.every(x => compat(x, sp))) continue;
+        const nr = Int16Array.from(rem);
+        let eff = 0;
+        for (let k = 0; k < 6; k++) { const t = Math.min(sp.cnt[k], nr[k]); nr[k] -= t; eff += t; }
+        if (eff === 0) continue;
+        const got = rec(i + 1, chosen.concat([sp]), nr, len - 1);
+        if (got) return got;
+        if (steps > lim) return null;
+      }
+      return null;
+    };
+
+    for (let L = 1; L <= maxLen; L++) {
+      const got = rec(0, [], Int16Array.from(need), L);
+      if (got) return got.slice().sort((a, b) => a.r - b.r);
+      if (steps > lim) return null;
+    }
+    return null;
+  }
+
+
+  // ==============================================================
+  // 🔎 THE SEARCH (known blocks only, no randomness)
+  // ==============================================================
+  // items: open items {id, idx, need, total}. aimIdx: the item we try to finish.
+  // Returns the best sequence found: finish by plain clicks, else a certain bomb finish, else most guaranteed progress.
+
+  async function planSearch(board, items, aimIdx, left, maxL, W, K) {
+
+    const totals = items.map(it => Math.max(1, it.total));
+
+    function evalNode(node, groups) {
+      const aimNeed = node.needs[aimIdx];
+      const aimRem = sum(aimNeed);
+      let pOthers = 0, doneOthers = 0;
+      for (let i = 0; i < items.length; i++) {
+        if (i === aimIdx) continue;
+        const rem = sum(node.needs[i]);
+        if (rem === 0) doneOthers++; else pOthers += 1 - rem / totals[i];
+      }
+      const pAim = 1 - aimRem / totals[aimIdx];
+      let val, chain = null;
+      if (aimRem === 0) {
+        val = 10000 + 40 * (left - node.depth) + 1500 * doneOthers + 300 * pOthers;
+      } else {
+        val = 1500 * pAim + 300 * (pOthers + doneOthers);
+        if (maxL >= 1 && aimRem <= 9 * maxL) {
+          chain = findChain(node.board, aimNeed, maxL, node.depth === 0 ? 300000 : 4000);
+          if (chain) val = 8000 - 700 * chain.length - 10 * node.depth + 30 * pAim + 10 * (pOthers + doneOthers);
+        }
+      }
+      // collectable blocks: a small bonus so that useful set-ups survive the pruning (never used for the final choice)
+      const coll = [0, 0, 0, 0, 0, 0];
+      for (const g of groups) coll[g.color] += g.cells.length;
+      let pot = 0;
+      for (let c = 0; c < 6; c++) {
+        pot += 14 * Math.min(aimNeed[c], coll[c]);
+        for (let i = 0; i < items.length; i++) if (i !== aimIdx) pot += 4 * Math.min(node.needs[i][c], coll[c]);
+      }
+      return { val, chain, pot, pAim, aimRem };
+    }
+
+    const root = { board, needs: items.map(it => Int16Array.from(it.need)), depth: 0, first: null };
+    root.groups = findGroups(board);
+    const e0 = evalNode(root, root.groups);
+    root.val = e0.val; root.chain = e0.chain; root.rank = e0.val + e0.pot; root.pAim = e0.pAim; root.aimRem = e0.aimRem;
+
+    let best = root, fallback = null, explored = 1;
+    let beam = [root];
+    const t0 = Date.now();
+
+    for (let d = 1; d <= left; d++) {
+      if (Date.now() - t0 > SEARCH_BUDGET_MS) break;
+      const children = new Map();
+
+      for (const node of beam) {
+        if (node.needs.every(n => sum(n) === 0)) continue;
+        const sc = node.groups.map(g => {
+          let ga = 0, go = 0;
+          for (let i = 0; i < node.needs.length; i++) {
+            const m = Math.min(g.cells.length, node.needs[i][g.color]);
+            if (i === aimIdx) ga = m; else go += m;
+          }
+          return { g, h: ga * 10 + go * 3 + g.cells.length * 0.3 - g.avgR * 0.5 };
+        }).sort((a, b) => b.h - a.h);
+        const picked = sc.slice(0, K).map(x => x.g)
+          .concat(sc.slice(K).sort((a, b) => a.g.avgR - b.g.avgR).slice(0, 3).map(x => x.g));
+
+        for (const g of picked) {
+          const nb = applyClick(node.board, g.cells);
+          const needs2 = node.needs.map(a => { const c = Int16Array.from(a); c[g.color] = Math.max(0, c[g.color] - g.cells.length); return c; });
+          let key = '';
+          for (let i = 0; i < N; i++) key += String.fromCharCode(48 + (nb[i] & 63));
+          key += '|' + needs2.map(a => a.join(',')).join(';');
+          if (children.has(key)) continue;
+          const child = {
+            board: nb, needs: needs2, depth: d,
+            first: node.first || { r: (g.cells[0] / C) | 0, c: g.cells[0] % C, cells: g.cells, color: g.color, size: g.cells.length }
+          };
+          child.groups = findGroups(nb);
+          const ev = evalNode(child, child.groups);
+          child.val = ev.val; child.chain = ev.chain; child.rank = ev.val + ev.pot; child.pAim = ev.pAim; child.aimRem = ev.aimRem;
+          children.set(key, child);
+        }
+      }
+
+      if (children.size === 0) break;
+      const arr = [...children.values()].sort((a, b) => b.rank - a.rank);
+      explored += arr.length;
+      if (d === 1) fallback = arr[0].first;
+      for (const c of arr) if (c.val > best.val + 1e-9) best = c;
+      beam = arr.slice(0, W);
+      await sleep(0);
+    }
+
+    return { best, fallback, explored };
+  }
+
+
+  // ==============================================================
+  // 🎲 GAME STATE
+  // ==============================================================
+
+  function parseZone(z) {
+    const board = new Uint8Array(N);
+    for (let r = 0; r < R; r++) {
+      for (let c = 0; c < C; c++) {
+        const v = CI[z.map[r][c]];
+        if (v === undefined) throw new Error('Unknown colour ' + z.map[r][c]);
+        board[r * C + c] = v;
+      }
+    }
+    const rewards = z.rewards.regular.map((x, i) => {
+      const need = new Int16Array(6);
+      for (const cb of x.color_blocks_info) {
+        const ci = CI[cb.color];
+        if (ci === undefined) throw new Error('Unknown colour ' + cb.color);
+        need[ci] = Math.max(0, cb.needed - cb.owned);
+      }
+      return { idx: i, id: x.id, done: x.owned_amount >= 1, need };
+    });
+    return {
+      id: z.id, board, left: Number(z.available_clicks), completed: z.is_completed === true,
+      bombs: z.lady_boosters ? Number(z.lady_boosters.bomb) : 0, rewards
+    };
+  }
+
+  // cheapest emeralds-only bomb pack per bomb (the 5-pack for 40 emeralds in all events seen)
+  function packFrom(z) {
+    let pack = null;
+    try {
+      for (const p of z.boosters_packs.bomb) {
+        const pr = p.price;
+        if (pr && pr.emeralds && !pr.credits && !pr.dollars && (!pack || pr.emeralds / p.amount < pack.price / pack.amount)) {
+          pack = { id: p.id, amount: p.amount, price: pr.emeralds };
+        }
+      }
+    } catch (e) { pack = null; }
+    return pack;
+  }
+
+  async function readEvent(eventId) {
+    const res = await runGraphQL({ operationName: 'BlocksEventData', query: EVENT_QUERY, variables: { eventId } });
+    const data = gqlCheck(res, 'Blocks event read');
+    const ev = data && data.blocks && data.blocks.EventInfo;
+    if (!ev) throw new Error('Blocks event data is missing from the reply.');
+    const lives = Number(ev.enter_zone_info && ev.enter_zone_info.lives_amount);
+    if (!Number.isFinite(lives)) throw new Error('Could not read the number of lives.');
+    let zone = null, pack = null;
+    if (ev.zone_info && Array.isArray(ev.zone_info.map)) { zone = parseZone(ev.zone_info); pack = packFrom(ev.zone_info); }
+    const owned = Number(ev.total_rewards_count && ev.total_rewards_count.owned);
+    return {
+      ev, lives, zone, pack,
+      zones: Array.isArray(ev.zones_info) ? ev.zones_info : [],
+      owned: Number.isFinite(owned) ? owned : 0,
+      regen: Number(ev.enter_zone_info && ev.enter_zone_info.timeleft_until_next_free_life)
+    };
+  }
+
+  const sameBoard = (a, b) => { for (let i = 0; i < N; i++) if (a[i] !== b[i]) return false; return true; };
+
+  async function enterZone(eventId, zoneRef, livesBefore) {
+    console.log(`➡️ Entering zone ${zoneRef.id} (${zoneRef.name || ''}). Lives before: ${livesBefore}`);
+    const res = await runGraphQL({ operationName: 'EnterZone', query: ENTER_QUERY, variables: { eventId, zoneId: Number(zoneRef.id) } });
+    const data = gqlCheck(res, 'Enter zone');
+    const m = data && data.blocks && data.blocks.EnterZoneMutation;
+    if (!m) throw new Error('Enter zone: no mutation reply.');
+    if (m.status !== null && m.status !== undefined && m.status !== 1) {
+      throw new Error(`Enter zone failed. Status=${m.status}, message=${m.message}`);
+    }
+    if (!m.zone_info || !Array.isArray(m.zone_info.map)) throw new Error('The game did not return a board after entering the zone.');
+    const livesAfter = Number(m.enter_zone_info && m.enter_zone_info.lives_amount);
+    if (livesAfter !== livesBefore - 1) {
+      throw new Error(`Lives did not drop by exactly 1 after entering (${livesBefore} -> ${livesAfter}). Stopping.`);
+    }
+    console.log(`✅ Entered. Lives now: ${livesAfter}`);
+    return { zone: parseZone(m.zone_info), pack: packFrom(m.zone_info) };
+  }
+
+  // Leaving is free. A reply other than status 1 is only logged, the caller re-reads the state.
+  async function exitZone(eventId, zoneId) {
+    console.log(`⬅️ Leaving zone ${zoneId}...`);
+    const res = await runGraphQL({ operationName: 'ExitZone', query: EXIT_QUERY, variables: { eventId, zoneId: Number(zoneId) } });
+    if (res && res.errors) { console.log(`⚠️ Exit zone returned errors: ${safeText(res.errors).slice(0, 200)}`); return; }
+    const m = res && res.data && res.data.blocks && res.data.blocks.ExitZoneMutation;
+    if (!m || m.status !== 1) console.log(`ℹ️ Exit zone reply: status=${m && m.status}, message=${m && m.message}. Re-reading the state.`);
+  }
+
+
+  // ==============================================================
+  // 📨 SEND ONE MOVE (click or bomb) with recovery after an unusable reply
+  // ==============================================================
+
+  async function sendMove(eventId, st, opt, curEm, curCr) {
+    const vars = { eventId, zoneId: Number(st.id), positionX: opt.r, positionY: opt.c, booster: opt.type === 'bomb' ? 'bomb' : '' };
+    const url = `https://v3.g.ladypopular.com/events/blocks.php?event_id=${eventId}`;
+    const maxAttempts = opt.type === 'click' ? 2 : 1;
+    let nst = null, em = curEm, cr = curCr, closed = false, recovered = false;
+
+    for (let attempt = 1; attempt <= maxAttempts && !nst && !closed; attempt++) {
+      let j = null, failed = null;
+      try { j = await runGraphQL({ operationName: 'ClickBlock', query: CLICK_QUERY, variables: vars }); } catch (e) { failed = e; }
+      const m = j && j.data && j.data.blocks && j.data.blocks.ClickBlockMutation;
+
+      if (!failed && m && !j.errors && m.status === 1 && m.zone_info && Array.isArray(m.zone_info.map)) {
+        nst = parseZone(m.zone_info);
+        em = Number(m.lady_stats.emeralds);
+        cr = Number(m.lady_stats.credits);
+        break;
+      }
+
+      const reason = failed ? String(failed) : 'unexpected reply: ' + safeText(j).slice(0, 200);
+      console.log(`   ⚠️ The reply was not usable (${reason}). Checking what really happened (read only)...`);
+
+      let chk = null;
+      for (let t = 0; t < 3 && !chk; t++) { await sleep(3000); try { chk = await readEvent(eventId); } catch (e) { chk = null; } }
+      if (!chk) {
+        try { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 }); chk = await readEvent(eventId); } catch (e) { chk = null; }
+      }
+      if (!chk) throw new Error(`Reply unusable and the zone could not be read to check (${reason}). Nothing was resent.`);
+
+      if (!chk.zone) { closed = true; break; }   // the zone is gone: the game closed it
+
+      const unchanged = chk.zone.left === st.left && chk.zone.bombs === st.bombs && sameBoard(chk.zone.board, st.board);
+      const applied = opt.type === 'bomb' ? chk.zone.bombs === st.bombs - 1 : chk.zone.left === st.left - 1;
+
+      if (applied) {
+        nst = chk.zone;
+        try { const s = await getStats(); em = s.emeralds; cr = s.credits; } catch (e) { /* keep the old numbers */ }
+        recovered = true;
+        console.log('   ✅ The move had been applied. Continuing from the real state.');
+        break;
+      }
+      if (unchanged && opt.type === 'click' && attempt < maxAttempts) {
+        console.log('   ↩️ The click did not go through (nothing changed). A click is free, so it is sent once more.');
+        continue;
+      }
+      throw new Error((unchanged ? 'The move did not go through and a bomb is never resent. ' : 'The state changed in a way I did not expect after an unusable reply. ') + reason);
+    }
+    return { nst, em, cr, closed, recovered };
+  }
+
+
+  // ==============================================================
+  // 🎯 PLAY ONE ZONE (from the board we are in)
+  // ==============================================================
+  // Returns 'done' (every item collected or the zone closed) or 'exhausted' (clicks over, an item is open).
+
+  async function playZone(eventId, z0, pack, ownedRewards) {
+
+    let st = z0;
+    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10) + 1);
+
+    const stats = await getStats();
+    let emeralds = stats.emeralds;
+    let credits = stats.credits;
+    const emStart = emeralds;
+
+    console.log(
+      `🧩 Zone ${st.id} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +
+      `rewards owned ${ownedRewards} -> up to ${cap} certain bomb(s) per item`
+    );
+    st.rewards.forEach(rw => console.log(`   Item ${rw.idx + 1}: ${rw.done ? 'already done' : 'needs ' + needTxt(rw.need)}`));
+
+    const used = {};
+    let aimId = null, locked = null, move = 0, bombsFired = 0, wasted = 0;
+
+    const finishLog = why => console.log(`🏁 Zone ${st.id}: ${why} | bombs fired ${bombsFired} | clicks that counted for nothing ${wasted} | emeralds spent ${emStart - emeralds}`);
+
+    for (;;) {
+
+      if (move >= MAX_MOVES) { finishLog('move limit reached'); return 'exhausted'; }
+
+      const open = st.rewards.filter(r => !r.done);
+      if (open.length === 0) { finishLog('every item collected'); return 'done'; }
+
+      if (locked !== null && !open.some(r => r.id === locked)) locked = null;
+
+      const slow = Date.now() - T0 > SOFT_DEADLINE_MS;
+      const W = slow ? 40 : BEAM_W;
+      const buyable = !!pack && (emeralds - pack.price >= EMERALD_FLOOR);
+      const lenFor = id => Math.max(0, Math.min(cap - (used[id] || 0), st.bombs + (buyable ? pack.amount : 0)));
+
+      const items = open.map(r => ({ id: r.id, idx: r.idx, need: Int16Array.from(r.need), total: Math.max(1, sum(r.need)) }));
+
+      // ---- search once per candidate aim (only the locked item when a bomb was already spent on it)
+      const results = [];
+      for (let i = 0; i < items.length; i++) {
+        if (locked !== null && items[i].id !== locked) continue;
+        const res = await planSearch(st.board, items, i, st.left, lenFor(items[i].id), W, CAND_K);
+        results.push({ i, res });
+      }
+      if (results.length === 0) { finishLog('no item left to aim at'); return 'exhausted'; }
+
+      let chosen = results.slice().sort((a, b) => b.res.best.val - a.res.best.val)[0];
+      const cur = aimId !== null ? results.find(x => items[x.i].id === aimId) : null;
+      if (cur && locked === null && chosen !== cur && chosen.res.best.val <= cur.res.best.val + SWITCH_MARGIN) chosen = cur;
+      if (aimId !== items[chosen.i].id) {
+        console.log(`🎯 Aim: item ${items[chosen.i].idx + 1} (${needTxt(items[chosen.i].need)}). Searched values: ` +
+          results.map(x => `item ${items[x.i].idx + 1}: ${Math.round(x.res.best.val)}`).join(', '));
+      }
+      aimId = items[chosen.i].id;
+
+      const t = open.find(r => r.id === aimId);
+      const best = chosen.res.best;
+      const usedT = used[t.id] || 0;
+
+      let opt = null, why = '';
+
+      if (best.depth === 0 && best.chain) {
+
+        // ---- a certain bomb chain, and nothing found by clicks is better: fire the first bomb now
+        const plan = best.chain;
+        const sp = plan[0];
+        opt = { type: 'bomb', cells: bombCells(sp.r, sp.c), r: sp.r, c: sp.c };
+        why = `CERTAIN: ${plan.length} bomb(s), top to bottom, cover everything item ${t.idx + 1} still needs (${needTxt(t.need)}); ` +
+              `no click-only finish exists on the known blocks, and waiting would not shorten the chain.`;
+        if (st.bombs < plan.length) {
+          if (!buyable) throw new Error('Internal check: a pack is needed but not allowed.');
+          console.log(`🛒 Buying the ${pack.amount}-pack for ${pack.price} emeralds (certain chain of ${plan.length}, emeralds ${emeralds}, floor ${EMERALD_FLOOR}).`);
+          const bres = await runGraphQL({ operationName: 'BuyBoosterPack', query: BUY_QUERY, variables: { eventId, booster: 'bomb', packId: pack.id } });
+          const bd = gqlCheck(bres, 'Buy bombs');
+          const bm = bd && bd.blocks && bd.blocks.BuyBoosterPackMutation;
+          if (!bm || bm.status !== 1) throw new Error('Unexpected reply to the bomb purchase: ' + safeText(bres).slice(0, 300));
+          const okBuy = Number(bm.lady_boosters.bomb) === st.bombs + pack.amount &&
+                        Number(bm.lady_stats.emeralds) === emeralds - pack.price &&
+                        Number(bm.lady_stats.credits) === credits;
+          if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
+          emeralds = Number(bm.lady_stats.emeralds);
+          st.bombs = Number(bm.lady_boosters.bomb);
+          console.log(`✅ Bought. Emeralds ${emeralds}, bombs ${st.bombs}.`);
+        }
+
+      } else {
+
+        let first = best.depth > 0 ? best.first : null;
+        let note = '';
+
+        if (best.depth > 0 && best.aimRem === 0) {
+          note = `The known blocks alone finish item ${t.idx + 1} in ${best.depth} click(s).`;
+        } else if (best.depth > 0 && best.chain) {
+          note = `No click-only finish on the known blocks; after ${best.depth} click(s) a certain ${best.chain.length}-bomb finish is available.`;
+        } else if (best.depth > 0) {
+          note = `No finish on the known blocks; best guaranteed progress reaches ${Math.round(best.pAim * 100)}% of item ${t.idx + 1}.`;
+        } else {
+          first = chosen.res.fallback;
+          note = 'Nothing is guaranteed on the known blocks; playing the best-placed click and re-planning once the new blocks land.';
+        }
+
+        if (!first) {
+          finishLog(st.left <= 0 ? 'no clicks left and no certain bomb' : 'no groups left to click');
+          return 'exhausted';
+        }
+        if (st.left <= 0) { finishLog('no clicks left and no certain bomb'); return 'exhausted'; }
+
+        opt = { type: 'click', cells: first.cells, r: first.r, c: first.c };
+        const needed = open.some(r => r.need[first.color] > 0);
+        if (!needed) wasted++;
+        why = (needed
+          ? `clears ${first.size} ${NAMES[first.color]}`
+          : `setup click on ${first.size} ${NAMES[first.color]}, none count`) +
+          `. ${note} (${chosen.res.explored} sequences searched)`;
+      }
+
+      move++;
+      console.log(
+        `${opt.type === 'bomb' ? '💣' : '🖱️'} Move ${move} | clicks ${st.left} | bombs ${st.bombs} | item ${t.idx + 1} needs ${needTxt(t.need)}\n` +
+        `   ${opt.type === 'bomb' ? 'BOMB 3x3 around' : 'click'} row ${opt.r + 1}, col ${opt.c + 1}: ${why}`
+      );
+
+      const out = await sendMove(eventId, st, opt, emeralds, credits);
+
+      if (out.closed) { console.log('   ℹ️ The zone is closed now.'); finishLog('the game closed the zone'); return 'done'; }
+
+      const nst = out.nst;
+
+      // the real board must match what we predicted for every known cell
+      const pb = applyClick(st.board, opt.cells);
+      let bad = 0;
+      for (let i = 0; i < N; i++) if (pb[i] !== E && pb[i] !== nst.board[i]) bad++;
+      if (bad > 0) throw new Error(`The real board differs from my prediction on ${bad} cells. Stopping so nothing is wasted.`);
+
+      // diamonds must never drop, emeralds must not drop unexpectedly
+      if (out.cr < credits) throw new Error(`DIAMONDS WENT DOWN (${credits} -> ${out.cr}). Stopping.`);
+      if (out.em < emeralds) throw new Error(`Emeralds went down unexpectedly (${emeralds} -> ${out.em}). Stopping.`);
+
+      const dropped = nst.rewards.filter((r, i) => r.done && st.rewards[i] && !st.rewards[i].done).map(r => r.idx + 1);
+
+      if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; }
+
+      emeralds = out.em;
+      credits = out.cr;
+      st = nst;
+
+      console.log(`   → clicks left ${st.left}, bombs ${st.bombs}, emeralds ${emeralds}` + (dropped.length ? ` | 🏆 ITEM ${dropped.join(', ')} COLLECTED` : ''));
+
+      if (st.completed || st.rewards.every(r => r.done)) { finishLog('every item collected'); return 'done'; }
+    }
+  }
+
+
+  // ==============================================================
+  // 🎮 PLAY ONE EVENT
+  // ==============================================================
+
+  async function playEvent(eventId, title) {
+
+    await page.goto(`https://v3.g.ladypopular.com/events/blocks.php?event_id=${eventId}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    let exits = 0;
+
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+
+      const s = await readEvent(eventId);
+
+      if (round === 0) {
+        console.log(`🧩 ${s.ev.title || title} (${eventId}) | flashback: ${s.ev.is_flashback} | can be played: ${s.ev.can_be_played} | lives ${s.lives} | rewards owned ${s.owned}/${s.ev.total_rewards_count ? s.ev.total_rewards_count.total : '?'}`);
+        if (s.ev.can_be_played !== true) { console.log('⏭️ The game says this event cannot be played right now. Skipping.'); return; }
+      }
+
+      // ---- we are inside a zone
+      if (s.zone) {
+
+        const openItems = s.zone.rewards.filter(r => !r.done);
+
+        if (openItems.length === 0) {
+          exits++;
+          if (exits > 8) throw new Error('Too many zone exits in one run. Stopping.');
+          console.log('ℹ️ Inside a finished zone. Leaving it.');
+          await exitZone(eventId, s.zone.id);
+          continue;
+        }
+
+        console.log(`📍 Already inside zone ${s.zone.id} (${s.zone.left} clicks left). Continuing there.`);
+        const result = await playZone(eventId, s.zone, s.pack, s.owned);
+
+        if (result === 'exhausted') {
+          exits++;
+          if (exits > 8) throw new Error('Too many zone exits in one run. Stopping.');
+          await exitZone(eventId, s.zone.id);   // only after leaving do we get fresh clicks on the next entry
+        }
+        continue;
+      }
+
+      // ---- not inside a zone: need a life
+      if (!(s.lives >= 1)) {
+        console.log(`⏹️ No life right now (next one in ${s.regen}s). Nothing more to do.`);
+        return;
+      }
+
+      if (Date.now() - T0 > NEW_ZONE_DEADLINE_MS) {
+        console.log('⏹️ This run has taken long enough. Not entering another zone now.');
+        return;
+      }
+
+      const next = s.zones.find(z => z.is_locked === false && z.is_completed === false);
+
+      if (!next) {
+        console.log('✅ No unlocked, unfinished zone left in this event.');
+        return;
+      }
+
+      const entered = await enterZone(eventId, next, s.lives);
+      const result = await playZone(eventId, entered.zone, entered.pack, s.owned);
+
+      if (result === 'exhausted') {
+        exits++;
+        if (exits > 8) throw new Error('Too many zone exits in one run. Stopping.');
+        await exitZone(eventId, entered.zone.id);
+      }
+    }
+
+    throw new Error('Too many rounds in one run. Stopping.');
+  }
+
+
+  // ==============================================================
+  // 🔓 ACTIVATE THE FIRST FREE BLOCKS FLASHBACK (slot must be empty)
+  // ==============================================================
+
+  async function tryActivate() {
+
+    const allEvents = await page.evaluate(async () => {
+      const out = [];
+      let offset = 0;
+      for (let i = 0; i < 30; i++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 60000);
+        let j;
+        try {
+          const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
+            body: new URLSearchParams({ 'event_types[]': 'blocks', 'ignore_won_rewards': 'false', type: 'loadMoreEvents', offset: String(offset), name: '' }),
+            credentials: 'same-origin',
+            signal: ctrl.signal
+          });
+          j = await response.json();
+        } finally {
+          clearTimeout(timer);
+        }
+        const list = (j.search_events && j.search_events.list) || [];
+        list.forEach(e => out.push({ id: e.id, title: e.title, is_flashback: e.is_flashback, can_be_activated: e.can_be_activated, activation_price: e.activation_price }));
+        if (!(j.search_events && j.search_events.has_more) || !list.length) break;
+        offset = j.search_events.offset;
+        await new Promise(r => setTimeout(r, 500));
+      }
+      return out;
+    });
+
+    console.log(`🔎 Blocks events read: ${allEvents.length}`);
+
+    const ev = allEvents.find(e => e.is_flashback === true && e.can_be_activated === true && isFreeActivation(e));
+
+    if (!ev) { console.log('⏭️ No blocks flashback is free to activate right now.'); return null; }
+
+    const before = await getStats();
+    console.log(`🎯 Activating flashback "${ev.title}" (${ev.id}). Diamonds before: ${before.credits}`);
+
+    const act = await page.evaluate(async (id) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
+      try {
+        const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
+          body: new URLSearchParams({ type: 'activateEvent', event_id: String(id) }),
+          credentials: 'same-origin',
+          signal: ctrl.signal
+        });
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }, Number(ev.id));
+
+    if (!act || act.status !== 1) { console.log(`❌ Activation refused. Status=${act && act.status}.`); return null; }
+
+    const after = await getStats();
+    if (after.credits < before.credits) throw new Error(`Diamonds went down during activation (${before.credits} -> ${after.credits}). Stopping.`);
+
+    console.log(`✅ Flashback activated. Diamonds after: ${after.credits} (no change)`);
+    return { id: Number(ev.id), title: ev.title };
+  }
+
+
+  // ==============================================================
+  // 🚀 MAIN
+  // ==============================================================
+
+  const header = await readHeader();
+  const blocksBanners = header.banners.filter(b => b.type === 'blocks');
+  const liveEvents = blocksBanners.filter(b => !b.isFb);
+  const fbEvents = blocksBanners.filter(b => b.isFb);
+
+  console.log(`🧩 Blocks: ${liveEvents.length} live event(s), ${fbEvents.length} active flashback(s) in the header.`);
+
+  for (const b of liveEvents) {
+    console.log(DIVIDER);
+    console.log(`📺 Live blocks event "${b.title}" (${b.id}). Playing it.`);
+    await playEvent(b.id, b.title);
+  }
+
+  for (const b of fbEvents) {
+    console.log(DIVIDER);
+    console.log(`📺 Active blocks flashback "${b.title}" (${b.id}). Playing it.`);
+    await playEvent(b.id, b.title);
+  }
+
+  if (fbEvents.length === 0) {
+
+    console.log(DIVIDER);
+    const h = await readHeader();
+
+    if (h.banners.some(b => b.isFb)) {
+      console.log('⏭️ Another flashback (not blocks) is in the slot. Nothing is activated.');
+    } else if (!h.emptyEventSlot) {
+      console.log('⏭️ No empty flashback event slot is showing. Nothing is activated.');
+    } else {
+      console.log('🔎 The flashback slot is empty. Looking for a free blocks flashback...');
+      const act = await tryActivate();
+      if (act) {
+        console.log(DIVIDER);
+        await playEvent(act.id, act.title);
+      }
+    }
+  }
+
+  console.log(DIVIDER);
+  console.log('🏁 Blocks finished.');
+
+};
