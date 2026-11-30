@@ -74,6 +74,7 @@ jobs:
           RUN_EXTRA: ${{ github.event.inputs.run_extra || 'false' }}
           MAPS_CONFIG: ${{ github.event.inputs.maps_config || '' }}             # NEW
           SLOTS_CONFIG: ${{ github.event.inputs.slots_config || '' }}           # NEW
+          BOARD_PUBLISH: 1
 
       - name: 🖼️ Upload error screenshots if failed
         if: failure()
