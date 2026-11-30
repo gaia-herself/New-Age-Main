@@ -16,6 +16,8 @@
 //
 // Clicks: a beam search over click sequences on the blocks that EXIST right now. A click removes a
 // group and the known blocks above it drop exactly; new top cells are never guessed.
+// Last clicks (NEW): with 5 or fewer clicks left and no guaranteed finish for any item, stay on the
+// item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
 // Allowed bombs per item depend on rewards owned in the event: 1-10 -> 1, 11-20 -> 2, ... max 5.
@@ -38,6 +40,7 @@ module.exports = async function runBlocksEvent(page) {
   const SOFT_DEADLINE_MS = 60 * 60 * 1000;     // after this, a narrower search
   const NEW_ZONE_DEADLINE_MS = 85 * 60 * 1000; // after this, no new zone is entered
   const SWITCH_MARGIN = 400;        // another item must be this much better to take over the aim
+  const LAST_CLICKS = 5;            // NEW: the "last clicks" rule applies when this many clicks or fewer are left
   const MAX_MOVES = 80;
   const MAX_ROUNDS = 40;
 
@@ -238,6 +241,15 @@ module.exports = async function runBlocksEvent(page) {
       for (let b = Math.max(0, c - 1); b <= Math.min(C - 1, c + 1); b++) out.push(a * C + b);
     return out;
   };
+
+  // NEW: the click that removes the most blocks (so the most new cells drop from above); ties go to the group nearest the top
+  function biggestGroupClick(board) {
+    const gs = findGroups(board);
+    if (!gs.length) return null;
+    gs.sort((a, b) => (b.cells.length - a.cells.length) || (a.avgR - b.avgR));
+    const g = gs[0];
+    return { r: (g.cells[0] / C) | 0, c: g.cells[0] % C, cells: g.cells, color: g.color, size: g.cells.length };
+  }
 
   // ---- CERTAIN BOMB CHAIN ----
   // Spots are full 3x3 squares (centre not on the edge: edge behaviour is not verified).
@@ -582,9 +594,18 @@ module.exports = async function runBlocksEvent(page) {
       }
       if (results.length === 0) { finishLog('no item left to aim at'); return 'exhausted'; }
 
+      // NEW: the "last clicks" situation: few clicks left and NO open item has a known finish
+      // (neither by plain clicks nor by a certain bomb chain). Only then does the new rule apply.
+      const lastStretch = st.left >= 1 && st.left <= LAST_CLICKS &&
+        results.every(x => x.res.best.aimRem > 0 && !x.res.best.chain);
+
       let chosen = results.slice().sort((a, b) => b.res.best.val - a.res.best.val)[0];
       const cur = aimId !== null ? results.find(x => items[x.i].id === aimId) : null;
       if (cur && locked === null && chosen !== cur && chosen.res.best.val <= cur.res.best.val + SWITCH_MARGIN) chosen = cur;
+      // NEW: in the last clicks stay on the item closest to done (fewest blocks still needed), never a bigger one
+      if (lastStretch) {
+        chosen = results.slice().sort((a, b) => (sum(items[a.i].need) - sum(items[b.i].need)) || (b.res.best.val - a.res.best.val))[0];
+      }
       if (aimId !== items[chosen.i].id) {
         console.log(`🎯 Aim: item ${items[chosen.i].idx + 1} (${needTxt(items[chosen.i].need)}). Searched values: ` +
           results.map(x => `item ${items[x.i].idx + 1}: ${Math.round(x.res.best.val)}`).join(', '));
@@ -626,7 +647,18 @@ module.exports = async function runBlocksEvent(page) {
         let first = best.depth > 0 ? best.first : null;
         let note = '';
 
-        if (best.depth > 0 && best.aimRem === 0) {
+        if (lastStretch) {
+          // NEW: last clicks, nothing guaranteed for any item. Stay on the item closest to done.
+          const blocksLeft = sum(t.need);
+          if (best.depth > 0 && best.pAim > 0) {
+            // the known blocks give some guaranteed progress on this item: keep the search's own first click
+            note = `Last clicks: nothing is guaranteed on the known blocks, so staying on item ${t.idx + 1}, the one closest to done (${blocksLeft} blocks left); this click makes the most guaranteed progress on it.`;
+          } else {
+            // no guaranteed progress at all: click the biggest group so the most new cells drop, then re-plan
+            first = biggestGroupClick(st.board);
+            note = `Last clicks: nothing is guaranteed on the known blocks, so staying on item ${t.idx + 1}, the one closest to done (${blocksLeft} blocks left); clicking the biggest group so the most new cells drop, then re-planning.`;
+          }
+        } else if (best.depth > 0 && best.aimRem === 0) {
           note = `The known blocks alone finish item ${t.idx + 1} in ${best.depth} click(s).`;
         } else if (best.depth > 0 && best.chain) {
           note = `No click-only finish on the known blocks; after ${best.depth} click(s) a certain ${best.chain.length}-bomb finish is available.`;
