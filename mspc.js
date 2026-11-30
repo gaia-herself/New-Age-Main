@@ -33,6 +33,7 @@ const runOutfitBuyer = require('./outfit-buyer.js');
 const runMapsEvent = require('./maps-event.js');
 const runDailyWheel = require('./daily-wheel.js');
 const runBlocksEvent = require('./blocks-event.js');
+const runPublisher = require('./publisher.js');
 
 
 
@@ -107,6 +108,7 @@ const scripts = [
   { name: 'Gifts Flashback', fn: runGifts, alwaysRun: false },
   { name: 'Battle Pass Chests', fn: runBattlePassChests, alwaysRun: false }, //opens chests
   { name: 'New Account', fn: runNewAccount, alwaysRun: false }, */
+  { name: 'Publisher', fn: runPublisher, alwaysRun: true },
   { name: 'Account Info', fn: runAccountInfo, alwaysRun: true, skipWhenExtra: true },
 
 ];
