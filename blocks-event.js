@@ -16,13 +16,17 @@
 //
 // Clicks: a beam search over click sequences on the blocks that EXIST right now. A click removes a
 // group and the known blocks above it drop exactly; new top cells are never guessed.
-// Last clicks (NEW): with 5 or fewer clicks left and no guaranteed finish for any item, stay on the
+// Last clicks: with 5 or fewer clicks left and no guaranteed finish for any item, stay on the
 // item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
 // Allowed bombs per item depend on rewards owned in the event: 1-10 -> 1, 11-20 -> 2, ... max 5.
 // A 5-pack is bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
 // Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
+//
+// CHANGED: the board size is read from every zone's map (any rows x columns, not only 10x10),
+// and colours are learned on the fly (the six known ones first, new names get the next free number,
+// up to MAXCOL colours).
 // ================================================================
 
 module.exports = async function runBlocksEvent(page) {
@@ -40,19 +44,36 @@ module.exports = async function runBlocksEvent(page) {
   const SOFT_DEADLINE_MS = 60 * 60 * 1000;     // after this, a narrower search
   const NEW_ZONE_DEADLINE_MS = 85 * 60 * 1000; // after this, no new zone is entered
   const SWITCH_MARGIN = 400;        // another item must be this much better to take over the aim
-  const LAST_CLICKS = 5;            // NEW: the "last clicks" rule applies when this many clicks or fewer are left
+  const LAST_CLICKS = 5;            // the "last clicks" rule applies when this many clicks or fewer are left
   const MAX_MOVES = 80;
   const MAX_ROUNDS = 40;
 
-  const R = 10, C = 10, N = 100, E = 255;
-  const NAMES = ['red', 'purple', 'yellow', 'green', 'blue', 'orange'];
-  const CI = { red: 0, purple: 1, yellow: 2, green: 3, blue: 4, orange: 5 };
+  // CHANGED: board size and colours are no longer fixed
+  let R = 10, C = 10, N = 100;       // CHANGED: current board rows, columns, cells (set from every zone's map)
+  const MAX_CELLS = 400;             // CHANGED: largest board accepted (e.g. 20 x 20)
+  const MAXCOL = 10;                 // CHANGED: most colours accepted
+  const E = 255;
+  const NAMES = ['red', 'purple', 'yellow', 'green', 'blue', 'orange'];   // CHANGED: grows when a new colour shows up
+  const CI = Object.create(null);    // CHANGED
+  NAMES.forEach((nm, i) => { CI[nm] = i; });
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const sum = n => { let s = 0; for (let i = 0; i < 6; i++) s += n[i]; return s; };
+  const sum = n => { let s = 0; for (let i = 0; i < MAXCOL; i++) s += n[i]; return s; };   // CHANGED
   const needTxt = n => NAMES.map((nm, i) => n[i] > 0 ? n[i] + ' ' + nm : '').filter(Boolean).join(' + ') || 'nothing';
   // GitHub hides square brackets in logs, so swap them for round ones
   const safeText = obj => JSON.stringify(obj).replace(/\[/g, '(').replace(/\]/g, ')');
+
+  // CHANGED: colour number for a colour name, learned on the fly
+  function colourIndex(name) {
+    if (typeof name !== 'string' || !name) throw new Error('Unknown colour ' + name);
+    if (CI[name] === undefined) {
+      if (NAMES.length >= MAXCOL) throw new Error(`More than ${MAXCOL} colours seen (new one: ${name}). Stopping.`);
+      CI[name] = NAMES.length;
+      NAMES.push(name);
+      console.log(`🎨 New colour seen: ${name} (now ${NAMES.length} colours known)`);
+    }
+    return CI[name];
+  }
 
 
   // ==============================================================
@@ -198,10 +219,10 @@ module.exports = async function runBlocksEvent(page) {
   // 🧱 BOARD LOGIC (rules proven against real boards, about 270 moves)
   // ==============================================================
 
-  const seen = new Uint8Array(N), stk = new Int16Array(N), mask = new Uint8Array(N);
+  const seen = new Uint8Array(MAX_CELLS), stk = new Int16Array(MAX_CELLS), mask = new Uint8Array(MAX_CELLS);   // CHANGED: sized for the largest board
 
   function findGroups(board) {
-    seen.fill(0);
+    seen.fill(0, 0, N);   // CHANGED
     const groups = [];
     for (let i = 0; i < N; i++) {
       const col = board[i];
@@ -225,7 +246,7 @@ module.exports = async function runBlocksEvent(page) {
   // remove cells, the known blocks above fall straight down; the new top cells stay UNKNOWN (E) and are never guessed
   function applyClick(board, cells) {
     const nb = new Uint8Array(N);
-    mask.fill(0);
+    mask.fill(0, 0, N);   // CHANGED
     for (const j of cells) mask[j] = 1;
     for (let c = 0; c < C; c++) {
       let w = R - 1;
@@ -242,7 +263,7 @@ module.exports = async function runBlocksEvent(page) {
     return out;
   };
 
-  // NEW: the click that removes the most blocks (so the most new cells drop from above); ties go to the group nearest the top
+  // the click that removes the most blocks (so the most new cells drop from above); ties go to the group nearest the top
   function biggestGroupClick(board) {
     const gs = findGroups(board);
     if (!gs.length) return null;
@@ -260,10 +281,10 @@ module.exports = async function runBlocksEvent(page) {
     const cand = [];
     for (let r = 1; r <= R - 2; r++) {
       for (let c = 1; c <= C - 2; c++) {
-        const cnt = [0, 0, 0, 0, 0, 0];
+        const cnt = new Array(MAXCOL).fill(0);   // CHANGED
         for (let a = r - 1; a <= r + 1; a++) for (let b = c - 1; b <= c + 1; b++) { const v = board[a * C + b]; if (v !== E) cnt[v]++; }
         let g = 0;
-        for (let k = 0; k < 6; k++) g += Math.min(cnt[k], need[k] > 0 ? need[k] : 0);
+        for (let k = 0; k < MAXCOL; k++) g += Math.min(cnt[k], need[k] > 0 ? need[k] : 0);   // CHANGED
         if (g > 0) cand.push({ r, c, cnt, g });
       }
     }
@@ -283,7 +304,7 @@ module.exports = async function runBlocksEvent(page) {
         if (!chosen.every(x => compat(x, sp))) continue;
         const nr = Int16Array.from(rem);
         let eff = 0;
-        for (let k = 0; k < 6; k++) { const t = Math.min(sp.cnt[k], nr[k]); nr[k] -= t; eff += t; }
+        for (let k = 0; k < MAXCOL; k++) { const t = Math.min(sp.cnt[k], nr[k]); nr[k] -= t; eff += t; }   // CHANGED
         if (eff === 0) continue;
         const got = rec(i + 1, chosen.concat([sp]), nr, len - 1);
         if (got) return got;
@@ -332,10 +353,10 @@ module.exports = async function runBlocksEvent(page) {
         }
       }
       // collectable blocks: a small bonus so that useful set-ups survive the pruning (never used for the final choice)
-      const coll = [0, 0, 0, 0, 0, 0];
+      const coll = new Array(MAXCOL).fill(0);   // CHANGED
       for (const g of groups) coll[g.color] += g.cells.length;
       let pot = 0;
-      for (let c = 0; c < 6; c++) {
+      for (let c = 0; c < MAXCOL; c++) {   // CHANGED
         pot += 14 * Math.min(aimNeed[c], coll[c]);
         for (let i = 0; i < items.length; i++) if (i !== aimIdx) pot += 4 * Math.min(node.needs[i][c], coll[c]);
       }
@@ -403,20 +424,28 @@ module.exports = async function runBlocksEvent(page) {
   // 🎲 GAME STATE
   // ==============================================================
 
+  // CHANGED: the board size comes from the map itself, colours are learned as they appear
   function parseZone(z) {
+    const map = z.map;
+    if (!Array.isArray(map) || map.length === 0 || !Array.isArray(map[0]) || map[0].length === 0) throw new Error('The zone map is empty or has an unexpected shape.');
+    const rows = map.length, cols = map[0].length;
+    for (let r = 0; r < rows; r++) {
+      if (!Array.isArray(map[r]) || map[r].length !== cols) throw new Error(`The zone map is not rectangular (row ${r + 1}).`);
+    }
+    if (rows * cols > MAX_CELLS) throw new Error(`The board is too big (${rows} x ${cols}). Stopping.`);
+    if (rows !== R || cols !== C) console.log(`📐 Board size: ${rows} rows x ${cols} columns`);
+    R = rows; C = cols; N = rows * cols;
+
     const board = new Uint8Array(N);
     for (let r = 0; r < R; r++) {
       for (let c = 0; c < C; c++) {
-        const v = CI[z.map[r][c]];
-        if (v === undefined) throw new Error('Unknown colour ' + z.map[r][c]);
-        board[r * C + c] = v;
+        board[r * C + c] = colourIndex(map[r][c]);
       }
     }
     const rewards = z.rewards.regular.map((x, i) => {
-      const need = new Int16Array(6);
+      const need = new Int16Array(MAXCOL);
       for (const cb of x.color_blocks_info) {
-        const ci = CI[cb.color];
-        if (ci === undefined) throw new Error('Unknown colour ' + cb.color);
+        const ci = colourIndex(cb.color);
         need[ci] = Math.max(0, cb.needed - cb.owned);
       }
       return { idx: i, id: x.id, done: x.owned_amount >= 1, need };
@@ -459,7 +488,7 @@ module.exports = async function runBlocksEvent(page) {
     };
   }
 
-  const sameBoard = (a, b) => { for (let i = 0; i < N; i++) if (a[i] !== b[i]) return false; return true; };
+  const sameBoard = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };   // CHANGED
 
   async function enterZone(eventId, zoneRef, livesBefore) {
     console.log(`➡️ Entering zone ${zoneRef.id} (${zoneRef.name || ''}). Lives before: ${livesBefore}`);
@@ -559,7 +588,7 @@ module.exports = async function runBlocksEvent(page) {
     const emStart = emeralds;
 
     console.log(
-      `🧩 Zone ${st.id} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +
+      `🧩 Zone ${st.id} | board ${R}x${C} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +   // CHANGED: shows the board size
       `rewards owned ${ownedRewards} -> up to ${cap} certain bomb(s) per item`
     );
     st.rewards.forEach(rw => console.log(`   Item ${rw.idx + 1}: ${rw.done ? 'already done' : 'needs ' + needTxt(rw.need)}`));
@@ -594,15 +623,15 @@ module.exports = async function runBlocksEvent(page) {
       }
       if (results.length === 0) { finishLog('no item left to aim at'); return 'exhausted'; }
 
-      // NEW: the "last clicks" situation: few clicks left and NO open item has a known finish
-      // (neither by plain clicks nor by a certain bomb chain). Only then does the new rule apply.
+      // the "last clicks" situation: few clicks left and NO open item has a known finish
+      // (neither by plain clicks nor by a certain bomb chain). Only then does the rule apply.
       const lastStretch = st.left >= 1 && st.left <= LAST_CLICKS &&
         results.every(x => x.res.best.aimRem > 0 && !x.res.best.chain);
 
       let chosen = results.slice().sort((a, b) => b.res.best.val - a.res.best.val)[0];
       const cur = aimId !== null ? results.find(x => items[x.i].id === aimId) : null;
       if (cur && locked === null && chosen !== cur && chosen.res.best.val <= cur.res.best.val + SWITCH_MARGIN) chosen = cur;
-      // NEW: in the last clicks stay on the item closest to done (fewest blocks still needed), never a bigger one
+      // in the last clicks stay on the item closest to done (fewest blocks still needed), never a bigger one
       if (lastStretch) {
         chosen = results.slice().sort((a, b) => (sum(items[a.i].need) - sum(items[b.i].need)) || (b.res.best.val - a.res.best.val))[0];
       }
@@ -648,7 +677,7 @@ module.exports = async function runBlocksEvent(page) {
         let note = '';
 
         if (lastStretch) {
-          // NEW: last clicks, nothing guaranteed for any item. Stay on the item closest to done.
+          // last clicks, nothing guaranteed for any item. Stay on the item closest to done.
           const blocksLeft = sum(t.need);
           if (best.depth > 0 && best.pAim > 0) {
             // the known blocks give some guaranteed progress on this item: keep the search's own first click
@@ -697,6 +726,7 @@ module.exports = async function runBlocksEvent(page) {
       const nst = out.nst;
 
       // the real board must match what we predicted for every known cell
+      if (nst.board.length !== st.board.length) throw new Error('The board size changed during the zone. Stopping.');   // CHANGED
       const pb = applyClick(st.board, opt.cells);
       let bad = 0;
       for (let i = 0; i < N; i++) if (pb[i] !== E && pb[i] !== nst.board[i]) bad++;
