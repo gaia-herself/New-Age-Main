@@ -20,14 +20,14 @@
 // item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
-// Allowed bombs per item depend on rewards owned in the event: 1-10 -> 1, 11-20 -> 2, ... max 5.
+// CHANGED: Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
 // A 5-pack is bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
 // Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
 //
 // Board size is read from every zone's map (any rows x columns), and colours are learned on the
 // fly (the six known ones first, new names get the next free number, up to MAXCOL colours).
 //
-// NEW: record keeping. At the end of the run (even after a crash) the script prints ONE line per
+// Record keeping. At the end of the run (even after a crash) the script prints ONE line per
 // event that something happened in: BLOCKS_JSON {...} with items, lives used, bombs fired, packs
 // bought and emeralds paid BY THIS SCRIPT. A run in which nothing happened prints nothing.
 // ================================================================
@@ -40,7 +40,7 @@ module.exports = async function runBlocksEvent(page) {
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
   const EMERALD_FLOOR = 100;        // a bomb pack is only bought if emeralds after paying stay at or above this
-  const MAX_BOMB_CAP = 5;           // hard maximum of certain bombs per item
+  const MAX_BOMB_CAP = 4;           // CHANGED (was 5): hard maximum of certain bombs per item
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
   const SEARCH_BUDGET_MS = 25000;   // safety cap of thinking time per search
@@ -80,14 +80,14 @@ module.exports = async function runBlocksEvent(page) {
 
 
   // ==============================================================
-  // 🧾 NEW: RECORD OF WHAT THIS RUN DID (one entry per event)
+  // 🧾 RECORD OF WHAT THIS RUN DID (one entry per event)
   // ==============================================================
   // Counts only what THIS SCRIPT did: items collected, lives it spent entering zones, bombs it fired,
   // packs it bought and the emeralds those packs cost. Hand purchases and conversions are never counted.
 
-  const records = new Map();   // NEW: eventId -> record
+  const records = new Map();   // eventId -> record
 
-  function getRecord(eventId, title, isFb, total, ownedNow) {   // NEW
+  function getRecord(eventId, title, isFb, total, ownedNow) {
     if (!records.has(eventId)) {
       records.set(eventId, {
         id: Number(eventId), title: String(title || ''), isFb: isFb === true,
@@ -98,7 +98,7 @@ module.exports = async function runBlocksEvent(page) {
     return records.get(eventId);
   }
 
-  function printRecords() {   // NEW: never throws, prints nothing for an event where nothing happened
+  function printRecords() {   // never throws, prints nothing for an event where nothing happened
     try {
       for (const r of records.values()) {
         if (!(r.lives > 0 || r.items > 0 || r.bombs > 0 || r.packs > 0 || r.emeralds > 0)) continue;
@@ -541,8 +541,8 @@ module.exports = async function runBlocksEvent(page) {
     if (livesAfter !== livesBefore - 1) {
       throw new Error(`Lives did not drop by exactly 1 after entering (${livesBefore} -> ${livesAfter}). Stopping.`);
     }
-    const recE = records.get(eventId);   // NEW: one life spent by this script
-    if (recE) recE.lives++;              // NEW
+    const recE = records.get(eventId);   // one life spent by this script
+    if (recE) recE.lives++;
     console.log(`✅ Entered. Lives now: ${livesAfter}`);
     return { zone: parseZone(m.zone_info), pack: packFrom(m.zone_info) };
   }
@@ -619,8 +619,8 @@ module.exports = async function runBlocksEvent(page) {
   async function playZone(eventId, z0, pack, ownedRewards) {
 
     let st = z0;
-    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10) + 1);
-    const recZ = records.get(eventId);   // NEW: the record of this event (may be undefined, always checked)
+    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10));   // CHANGED (was Math.floor(ownedRewards / 10) + 1): 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4
+    const recZ = records.get(eventId);   // the record of this event (may be undefined, always checked)
 
     const stats = await getStats();
     let emeralds = stats.emeralds;
@@ -708,7 +708,7 @@ module.exports = async function runBlocksEvent(page) {
           if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
           emeralds = Number(bm.lady_stats.emeralds);
           st.bombs = Number(bm.lady_boosters.bomb);
-          if (recZ) { recZ.packs++; recZ.emeralds += pack.price; }   // NEW: the purchase matched, so it is recorded
+          if (recZ) { recZ.packs++; recZ.emeralds += pack.price; }   // the purchase matched, so it is recorded
           console.log(`✅ Bought. Emeralds ${emeralds}, bombs ${st.bombs}.`);
         }
 
@@ -779,8 +779,8 @@ module.exports = async function runBlocksEvent(page) {
 
       const dropped = nst.rewards.filter((r, i) => r.done && st.rewards[i] && !st.rewards[i].done).map(r => r.idx + 1);
 
-      if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; if (recZ) recZ.bombs++; }   // NEW: record the bomb
-      if (recZ && dropped.length) recZ.items += dropped.length;   // NEW: record the items collected
+      if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; if (recZ) recZ.bombs++; }   // record the bomb
+      if (recZ && dropped.length) recZ.items += dropped.length;   // record the items collected
 
       emeralds = out.em;
       credits = out.cr;
@@ -810,7 +810,7 @@ module.exports = async function runBlocksEvent(page) {
       if (round === 0) {
         console.log(`🧩 ${s.ev.title || title} (${eventId}) | flashback: ${s.ev.is_flashback} | can be played: ${s.ev.can_be_played} | lives ${s.lives} | rewards owned ${s.owned}/${s.ev.total_rewards_count ? s.ev.total_rewards_count.total : '?'}`);
         if (s.ev.can_be_played !== true) { console.log('⏭️ The game says this event cannot be played right now. Skipping.'); return; }
-        // NEW: start the record of this event (what it looked like before this run did anything)
+        // start the record of this event (what it looked like before this run did anything)
         getRecord(eventId, s.ev.title || title, s.ev.is_flashback === true, s.ev.total_rewards_count ? s.ev.total_rewards_count.total : 0, s.owned);
       }
 
@@ -944,7 +944,7 @@ module.exports = async function runBlocksEvent(page) {
   // 🚀 MAIN
   // ==============================================================
 
-  try {   // NEW: whatever happens below, the record lines are printed at the end (see finally)
+  try {   // whatever happens below, the record lines are printed at the end (see finally)
 
     const header = await readHeader();
     const blocksBanners = header.banners.filter(b => b.type === 'blocks');
@@ -988,7 +988,7 @@ module.exports = async function runBlocksEvent(page) {
     console.log('🏁 Blocks finished.');
 
   } finally {
-    printRecords();   // NEW
+    printRecords();
   }
 
 };
