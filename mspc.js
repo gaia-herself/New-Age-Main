@@ -34,6 +34,7 @@ const runMapsEvent = require('./maps-event.js');
 const runDailyWheel = require('./daily-wheel.js');
 const runBlocksEvent = require('./blocks-event.js');
 const runPublisher = require('./publisher.js');
+const runCalendarEvent = require('./calendar-event.js');
 
 
 
@@ -81,6 +82,7 @@ function setTicketReserve(value) {
 const scripts = [
 
   { name: 'Daily Wheel', fn: runDailyWheel, alwaysRun: true },
+  { name: 'Calendar Event', fn: runCalendarEvent, alwaysRun: true },
   { name: 'Burn Energy', fn: runBurnEnergy, alwaysRun: true, skipWhenExtra: true },
   { name: 'Claim Duel Rewards', fn: runClaimRewards, alwaysRun: true },
   { name: 'Daily Tasks', fn: runDailyTasks, alwaysRun: true },
