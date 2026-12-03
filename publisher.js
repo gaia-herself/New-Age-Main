@@ -38,6 +38,48 @@ function grab(text, marker, open, close) {
   }
   return null;
 }
+// like grab, but starts at a position and also tells where the value ended
+function parseAfter(text, from, open, close) {
+  const b = text.indexOf(open, from);
+  if (b === -1) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = b; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === open) depth++;
+    else if (c === close) { depth--; if (depth === 0) return { value: JSON.parse(text.slice(b, i + 1)), end: i + 1 }; }
+  }
+  return null;
+}
+
+// NEW: reads the names of every event and collection from the wardrobe filter panel (one request).
+// Returns { events: {id: name}, collections: {id: name} }
+function namesBetween(html, startMarker, endMarker) {
+  const out = {};
+  const s = html.indexOf(startMarker);
+  if (s === -1) return out;
+  const e = html.indexOf(endMarker, s);
+  const seg = html.slice(s, e === -1 ? html.length : e);
+  const re = /\{"id":"?(\d+)"?,"text":"((?:[^"\\]|\\.)*)"/g;
+  let m;
+  while ((m = re.exec(seg))) {
+    let name = m[2];
+    try { name = JSON.parse('"' + name.replace(/\\'/g, "'") + '"'); } catch (err) { /* keep as is */ }
+    out[m[1]] = name;
+  }
+  return out;
+}
+async function readNames(page) {
+  const j = await postJson(page, '/ajax/wardrobe.php',
+    'wardrobetype=lady&archive=0&empty_filter=1&updatePartials%5B%5D=9&updatePartials%5B%5D=3');
+  const p9 = j && j.partials && j.partials.partial9;
+  if (!p9) throw new Error('filter panel not found');
+  return {
+    events: namesBetween(p9, 'function getEventItems', 'function renderEventsList'),
+    collections: namesBetween(p9, 'function getItems', 'function renderCollectionsList')
+  };
+}
 
 async function readHeader(page, html) {
   return page.evaluate((h) => {
@@ -136,19 +178,50 @@ module.exports = async function runPublisher(page) {
     return;
   }
 
-  // 2) what main is wearing
+  // NEW: names of events and collections (a failure here only leaves the names blank, it never stops the publish)
+  let names = { events: {}, collections: {} };
+  try {
+    names = await readNames(page);
+    console.log(`🏷️ Names read: ${Object.keys(names.events).length} events, ${Object.keys(names.collections).length} collections`);
+  } catch (e) {
+    console.log(`⚠️ Could not read event/collection names (${e.message}). They will be blank on the board.`);
+  }
+
+  // 2) what main is wearing (clothes) and main's makeup / appearance
   let worn = [];
+  let appearance = null;
   try {
     const j = await postJson(page, '/ajax/wardrobe.php',
       'wardrobetype=lady&category_id%5B%5D=9&archive=0&pet=0&updatePartials%5B%5D=8');
-    const arr = grab((j.partials && j.partials.partial8) || '', 'initModelImages(', '[', ']');
-    if (!arr) throw new Error('worn items not found');
-    worn = arr.map(x => ({
+    const p8 = (j.partials && j.partials.partial8) || '';
+    const start = p8.indexOf('initModelImages(');
+    const clothes = start === -1 ? null : parseAfter(p8, start, '[', ']');
+    if (!clothes) throw new Error('worn items not found');
+    worn = clothes.value.map(x => ({
       itemId: Number(x.id), name: x.name, category: Number(x.type),
       colour: Number(x.additional && x.additional.color), layer: x.additional ? x.additional.offset : null,
       storeId: x.store_id ? Number(x.store_id) : null, eventId: x.event_id ? Number(x.event_id) : null,
-      price: Number(x.price), currency: Number(x.currency), minLevel: Number(x.min_level)
+      price: Number(x.price), currency: Number(x.currency), minLevel: Number(x.min_level),
+      num: x.num !== undefined ? Number(x.num) : null,      // NEW
+      thumb: x.thumb || null                                // NEW
     }));
+
+    // makeup: the object right after the clothes list. If it cannot be read, the clothes are still published
+    // and followers simply keep their own makeup.
+    try {
+      const app = parseAfter(p8, clothes.end, '{', '}');
+      if (!app) throw new Error('not found');
+      const list = Object.values(app.value).map(o => o && o.data).filter(Boolean).map(d => {
+        const e = { type: Number(d.type), num: Number(d.num), color: Number(d.color) };
+        if (d.size !== undefined) e.size = Number(d.size);
+        return e;
+      });
+      if (list.length === 0) throw new Error('empty');
+      appearance = list;
+      console.log(`💄 Makeup read: ${list.length} entries (${list.map(e => `${e.type}:${e.num}/c${e.color}`).join(', ')})`);
+    } catch (e) {
+      console.log(`⚠️ Makeup could not be read (${e.message}). Followers will keep their own makeup.`);
+    }
   } catch (e) { fail('worn items', e); }
 
   // 3) owned items per active collection, checked against the header counter
@@ -186,8 +259,13 @@ module.exports = async function runPublisher(page) {
       if (t) kind = t.flashback ? 'flashback-collection' : 'live-collection';
       else kind = 'mall';
     }
-    w.kind = kind; out.worn.push(w);
-    console.log(`👗 layer ${w.layer}: item ${w.itemId} ${w.name} colour ${w.colour} | store ${w.storeId} event ${w.eventId} | ${kind}`);
+    w.kind = kind;
+    // NEW: readable names for the board (fall back to the active collection's own name)
+    w.eventName = w.eventId ? (names.events[String(w.eventId)] || null) : null;
+    const tileHit = tiles.find(x => x.id === w.storeId);
+    w.storeName = w.storeId ? (names.collections[String(w.storeId)] || (tileHit ? tileHit.name : null)) : null;
+    out.worn.push(w);
+    console.log(`👗 layer ${w.layer}: item ${w.itemId} ${w.name} colour ${w.colour} | store ${w.storeId} event ${w.eventId} | ${kind} | ${w.eventName || w.storeName || '-'}`);
   }
   // Any look that was read is offered to the followers. Each follower copies it only if it owns every piece
   // (event items included), so a look nobody can complete is simply ignored.
@@ -201,7 +279,9 @@ module.exports = async function runPublisher(page) {
     version: 1, gameDate: out.gameDate, gameTime: out.gameTime,
     dressUp: out.dressUp, reason: out.reason,
     look: out.worn.map(w => ({ itemId: w.itemId, category: w.category, colour: w.colour, layer: w.layer,
-      kind: w.kind, storeId: w.storeId, price: w.price, currency: w.currency, minLevel: w.minLevel })),
+      kind: w.kind, storeId: w.storeId, price: w.price, currency: w.currency, minLevel: w.minLevel,
+      num: w.num, thumb: w.thumb, eventId: w.eventId, eventName: w.eventName, storeName: w.storeName })),   // NEW: last 5 fields
+    appearance: appearance,   // main's makeup (null if it could not be read)
     collections: out.collections.map(c => ({ id: c.id, name: c.name, kind: c.kind, hoursLeft: c.hoursLeft, owned: c.owned }))
   };
   const clean = out.errors.length === 0 && out.worn.length > 0 && out.collections.every(c => c.checksumOk);
@@ -220,7 +300,7 @@ module.exports = async function runPublisher(page) {
     const back = await boardCall({ action: 'read' });
     const r = back.record;
     if (r && r.gameDate === record.gameDate && r.savedAt === saved.savedAt && r.look.length === record.look.length) {
-      console.log(`✅ Read back from the board: ${r.gameDate}, ${r.look.length} worn items, ${r.collections.length} collection(s). It arrived correctly.`);
+      console.log(`✅ Read back from the board: ${r.gameDate}, ${r.look.length} worn items, ${r.collections.length} collection(s), makeup ${r.appearance ? r.appearance.length + ' entries' : 'not included'}. It arrived correctly.`);
     } else {
       throw new Error('the board returned something different from what was sent');
     }

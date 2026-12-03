@@ -1,6 +1,8 @@
 // ================================================================
 // 🚀 TELEPORT FLASHBACK EVENT — FULL INTEGRATED SINGLE FLOW
 // Activation (or detection) → Zone Detection → Zone Activation → Playing
+// NEW: a flashback that ends before the next free zone is deactivated,
+//      and the next event is activated in the same run (one extra pass).
 // ================================================================
 
 module.exports = async function runTeleport(page) {
@@ -82,6 +84,10 @@ module.exports = async function runTeleport(page) {
 
   // If activating a priority event is refused, try at most this many before the normal order.
   const MAX_PRIORITY_ATTEMPTS = 5;
+
+  // NEW: safety margin for the "nothing more to get" check, in seconds (5 minutes).
+  // A flashback is only deactivated when timeleft + margin <= seconds until the next free zone.
+  const DEACTIVATE_MARGIN_SECONDS = 300;
 
 
   // ==============================================================
@@ -458,6 +464,24 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   }
 }`;
 
+  // NEW: deactivates the active flashback (same request the game's own button sends)
+  const DEACTIVATE_EVENT_MUTATION = `mutation DeactivateEvent($eventId: Int!) {
+  globalevent {
+    DeactivateEventMutation(eventId: $eventId) {
+      status
+      message
+    }
+  }
+}`;
+
+  // NEW: seconds -> "15h 14m" for the log
+  function fmtDuration(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return `${h}h ${m}m`;
+  }
+
 
   // ==============================================================
   // 🎮 STEP 5 PLAY LOGIC
@@ -711,6 +735,31 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   }
 
 
+  // --------------------------------------------------------------
+  // 🔴 THIS IS THE SHARED VARIABLE.
+  //
+  // Whichever branch runs below (CASE 1 or CASE 2), it will
+  // populate this single variable with the event id. Steps 1–5
+  // further down use THIS variable.
+  // NEW: it is declared here (outside runFlow) because the flow below
+  // can now run twice (second pass after a deactivation).
+  // --------------------------------------------------------------
+
+  let eventId;
+
+
+  // ================================================================
+  // NEW: THE WHOLE FLOW IS NOW INSIDE runFlow(allowDeactivate)
+  //   - first pass:  allowDeactivate = true
+  //   - second pass: allowDeactivate = false (runs only after a deactivation)
+  // runFlow returns 'deactivated' when it deactivated a flashback,
+  // otherwise it returns nothing (same as before).
+  // The code inside is the same as before except the blocks marked NEW.
+  // ================================================================
+
+  async function runFlow(allowDeactivate) {
+
+
   // ==============================================================
   // OPEN GUILD PAGE
   // CHECK WHETHER A FLASHBACK EVENT IS ALREADY ACTIVE
@@ -752,18 +801,6 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   const anyFlashbackCount = await page.locator(
     '#header-events-container .header-event-banner[data-is_flashback="1"]'
   ).count();
-
-
-  // --------------------------------------------------------------
-  // 🔴 THIS IS THE SHARED VARIABLE.
-  //
-  // Whichever branch runs below (CASE 1 or CASE 2), it will
-  // populate this single variable with the event id. Steps 1–5
-  // further down use THIS variable — there is only one copy of
-  // Steps 1–5 in the whole file, executed once, linearly.
-  // --------------------------------------------------------------
-
-  let eventId;
 
 
   // --------------------------------------------------------------
@@ -1253,13 +1290,11 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
   // ================================================================
-  // 🔁 STEPS 1–5 — SINGLE, SHARED, RUNS EXACTLY ONCE
+  // 🔁 STEPS 1–5 — SINGLE, SHARED
   // ================================================================
   //
   // At this point, `eventId` has been populated by whichever
-  // branch ran above (CASE 1 or CASE 2). Everything from here
-  // down is ONE linear continuation of the same function —
-  // not a separate callable block, not invoked twice.
+  // branch ran above (CASE 1 or CASE 2).
   // ================================================================
 
 
@@ -1353,6 +1388,105 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     console.log(
       `💰 [Step 3.1] Zone activation is currently PAID (next free at ${eventInfo.next_free_game_time}). Stopping here.`
     );
+
+
+    // ============================================================
+    // NEW: "NOTHING MORE TO GET" CHECK
+    // Deactivate ONLY when ALL of these are true:
+    //   - first pass (allowDeactivate)
+    //   - the event is a flashback and the game allows deactivating it
+    //   - no zone is active (we are past the active-zone check above)
+    //   - the next zone entry is paid (we are in this branch)
+    //   - timeleft + margin <= seconds until next_free_game_time
+    //     (the event ends before the free zone could come back)
+    // If any number is missing, nothing is deactivated.
+    // ============================================================
+
+    if (allowDeactivate) {
+
+      const left = Number(eventInfo.timeleft);
+      const nextFree = Number(eventInfo.next_free_game_time);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const toReset = nextFree - nowSec;
+
+      if (eventInfo.is_flashback !== true || eventInfo.can_be_deactivated !== true) {
+
+        console.log(
+          `🔒 [Deactivate check] Not deactivating: flashback=${eventInfo.is_flashback}, can_be_deactivated=${eventInfo.can_be_deactivated}.`
+        );
+
+        return;
+
+      }
+
+      if (!Number.isFinite(left) || !Number.isFinite(nextFree) || !(toReset > 0)) {
+
+        console.log(
+          `🔒 [Deactivate check] Not deactivating: could not read the times safely ` +
+          `(timeleft=${eventInfo.timeleft}, next_free_game_time=${eventInfo.next_free_game_time}, seconds to reset=${toReset}).`
+        );
+
+        return;
+
+      }
+
+      if (left + DEACTIVATE_MARGIN_SECONDS <= toReset) {
+
+        console.log(
+          `⏳ [Deactivate check] Event ends in ${fmtDuration(left)} (${left}s). Next free zone in ${fmtDuration(toReset)} (${toReset}s). ` +
+          `Margin ${DEACTIVATE_MARGIN_SECONDS}s. The event ends before the free zone returns, nothing more to get. Deactivating.`
+        );
+
+        const diamondsBeforeDeact = await getDiamonds();
+
+        const deactRes = await runGraphQL({
+          operationName: 'DeactivateEvent',
+          query: DEACTIVATE_EVENT_MUTATION,
+          variables: { eventId }
+        });
+
+        if (deactRes?.errors) {
+
+          console.log(`⚠️ Deactivation returned errors: ${JSON.stringify(deactRes.errors).slice(0, 300)}. Leaving the event as it is.`);
+
+          return;
+
+        }
+
+        const deactStatus = deactRes?.data?.globalevent?.DeactivateEventMutation?.status;
+
+        if (deactStatus !== 1) {
+
+          console.log(`⚠️ Deactivation refused. Status=${deactStatus}. Leaving the event as it is.`);
+
+          return;
+
+        }
+
+        const diamondsAfterDeact = await getDiamonds();
+
+        if (diamondsAfterDeact < diamondsBeforeDeact) {
+
+          throw new Error(
+            `Diamonds went down during deactivation (${diamondsBeforeDeact} -> ${diamondsAfterDeact}). Stopping.`
+          );
+
+        }
+
+        console.log(`✅ Flashback deactivated. Diamonds ${diamondsAfterDeact} (no change). Starting the second pass to activate the next event.`);
+
+        await new Promise(r => setTimeout(r, 1500));
+
+        return 'deactivated';
+
+      }
+
+      console.log(
+        `⏳ [Deactivate check] Event ends in ${fmtDuration(left)} (${left}s), next free zone in ${fmtDuration(toReset)} (${toReset}s), ` +
+        `margin ${DEACTIVATE_MARGIN_SECONDS}s. The event outlasts the reset, so it stays active.`
+      );
+
+    }
 
     return;
 
@@ -1511,5 +1645,23 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   await playTeleportGame(teleportUrl);
 
   console.log('🏁 Teleport flow finished.');
+
+  } // NEW: end of runFlow
+
+
+  // ================================================================
+  // NEW: MAIN. First pass may deactivate; if it did, one second pass
+  // (which never deactivates) activates the next event and plays it.
+  // ================================================================
+
+  const firstResult = await runFlow(true);
+
+  if (firstResult === 'deactivated') {
+
+    console.log('🔁 Second pass: the slot is empty now, activating the next Teleport event.');
+
+    await runFlow(false);
+
+  }
 
 };

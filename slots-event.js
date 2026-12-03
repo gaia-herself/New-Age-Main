@@ -34,7 +34,7 @@ module.exports = async function runSlotsEvent(page) {
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
-  const EMERALD_FLOOR = 0;      // never go below this many emeralds because of a spin or a pack
+  const EMERALD_FLOOR = 100;      // never go below this many emeralds because of a spin or a pack
   const COINS_PER_JOKER = 10;     // your average: one joker spin is worth about 10 coins
   const PACK_PERCENT = 0.8;       // 80% rule
   const SAFETY_MAX_SPINS = 300;   // only a safety stop against a runaway loop
