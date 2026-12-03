@@ -23,9 +23,9 @@
 // must cover every block the item still needs, using blocks already on the board.
 // Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
 // PACKS: bombs are bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
-//   More than NEAR_END_ITEMS items left in the event: the pack that is cheapest per bomb (5-pack),
+//   More than NEAR_END_ITEMS (1) item left in the event: the pack that is cheapest per bomb (5-pack),
 //   or the cheapest way to cover the missing bombs if that pack cannot be afforded.
-//   NEAR_END_ITEMS or fewer items left: always the cheapest way to cover the missing bombs.
+//   Exactly 1 item left: always the cheapest way to cover the missing bombs.
 // Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
 //
 // Board size is read from every zone's map (any rows x columns), and colours are learned on the
@@ -52,7 +52,7 @@ module.exports = async function runBlocksEvent(page) {
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
   const EMERALD_FLOOR = 100;        // bombs are only bought if emeralds after paying stay at or above this
-  const NEAR_END_ITEMS = 1;         // PACKS: this many items left in the event (or fewer) = buy only what is missing
+  const NEAR_END_ITEMS = 1;         // CHANGED: only when exactly 1 item is left in the event = buy only what is missing
   const MAX_BOMB_CAP = 4;           // hard maximum of certain bombs per item
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
