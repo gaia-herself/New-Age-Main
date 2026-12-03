@@ -52,7 +52,7 @@ module.exports = async function runBlocksEvent(page) {
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
   const EMERALD_FLOOR = 100;        // bombs are only bought if emeralds after paying stay at or above this
-  const NEAR_END_ITEMS = 2;         // PACKS: this many items left in the event (or fewer) = buy only what is missing
+  const NEAR_END_ITEMS = 1;         // PACKS: this many items left in the event (or fewer) = buy only what is missing
   const MAX_BOMB_CAP = 4;           // hard maximum of certain bombs per item
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
