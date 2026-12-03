@@ -35,6 +35,7 @@ const runDailyWheel = require('./daily-wheel.js');
 const runBlocksEvent = require('./blocks-event.js');
 const runPublisher = require('./publisher.js');
 const runCalendarEvent = require('./calendar-event.js');
+const runOutfitFollower = require('./outfit-follower.js'); //reverting back
 
 
 
@@ -81,6 +82,9 @@ function setTicketReserve(value) {
 
 const scripts = [
 
+  { name: 'Publisher', fn: runPublisher, alwaysRun: true },
+  { name: 'Outfit Buyer', fn: runOutfitBuyer, alwaysRun: true },
+  { name: 'Outfit Follower', fn: runOutfitFollower, alwaysRun: true },
   { name: 'Daily Wheel', fn: runDailyWheel, alwaysRun: true },
   { name: 'Calendar Event', fn: runCalendarEvent, alwaysRun: true },
   { name: 'Burn Energy', fn: runBurnEnergy, alwaysRun: true, skipWhenExtra: true },
@@ -97,7 +101,6 @@ const scripts = [
   { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
   { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: false },
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
-  { name: 'Outfit Buyer', fn: runOutfitBuyer, alwaysRun: true },
   { name: 'Furniture Script', fn: runFurnitureScript, alwaysRun: true },
   { name: 'Stats and Achievements', fn: runStatsAndAchievements, alwaysRun: true },
 
@@ -110,7 +113,6 @@ const scripts = [
   { name: 'Gifts Flashback', fn: runGifts, alwaysRun: false },
   { name: 'Battle Pass Chests', fn: runBattlePassChests, alwaysRun: false }, //opens chests
   { name: 'New Account', fn: runNewAccount, alwaysRun: false }, */
-  { name: 'Publisher', fn: runPublisher, alwaysRun: true },
   { name: 'Account Info', fn: runAccountInfo, alwaysRun: true, skipWhenExtra: true },
 
 ];
