@@ -7,7 +7,6 @@
 // 3) if there is no blocks flashback and the flashback slot is empty:
 //    activate the FIRST free blocks flashback of the game's list, then play it
 //    (another flashback type in the slot -> nothing is activated)
-//    NEW: step 3 only happens when the switch ACTIVATE_FLASHBACKS is true
 //
 // Playing: needs 1 life to enter (lives are NEVER bought). Enters the first unlocked,
 // unfinished zone, plays it, and leaves it (free) when clicks are used up and an item
@@ -21,27 +20,16 @@
 // item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
-// Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
+// Allowed bombs per item depend on rewards owned in the event: 1-10 -> 1, 11-20 -> 2, ... max 5.
 // A 5-pack is bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
 // Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
 //
-// Board size is read from every zone's map (any rows x columns), and colours are learned on the
-// fly (the six known ones first, new names get the next free number, up to MAXCOL colours).
-//
-// Record keeping. At the end of the run (even after a crash) the script prints ONE line per
-// event that something happened in: BLOCKS_JSON {...} with items, lives used, bombs fired, packs
-// bought and emeralds paid BY THIS SCRIPT. A run in which nothing happened prints nothing.
+// CHANGED: the board size is read from every zone's map (any rows x columns, not only 10x10),
+// and colours are learned on the fly (the six known ones first, new names get the next free number,
+// up to MAXCOL colours).
 // ================================================================
 
 module.exports = async function runBlocksEvent(page) {
-
-  // ==============================================================
-  // 🔘 NEW: SWITCH FOR ACTIVATING NEW BLOCKS FLASHBACKS
-  //    true  = activate a free blocks flashback when the slot is empty
-  //    false = never activate one
-  //    Live events and an already active blocks flashback are played either way.
-  // ==============================================================
-  const ACTIVATE_FLASHBACKS = false;   // NEW
 
   const T0 = Date.now();
 
@@ -49,7 +37,7 @@ module.exports = async function runBlocksEvent(page) {
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
   const EMERALD_FLOOR = 100;        // a bomb pack is only bought if emeralds after paying stay at or above this
-  const MAX_BOMB_CAP = 4;           // hard maximum of certain bombs per item
+  const MAX_BOMB_CAP = 5;           // hard maximum of certain bombs per item
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
   const SEARCH_BUDGET_MS = 25000;   // safety cap of thinking time per search
@@ -60,22 +48,22 @@ module.exports = async function runBlocksEvent(page) {
   const MAX_MOVES = 80;
   const MAX_ROUNDS = 40;
 
-  // board size and colours are not fixed
-  let R = 10, C = 10, N = 100;       // current board rows, columns, cells (set from every zone's map)
-  const MAX_CELLS = 400;             // largest board accepted (e.g. 20 x 20)
-  const MAXCOL = 10;                 // most colours accepted
+  // CHANGED: board size and colours are no longer fixed
+  let R = 10, C = 10, N = 100;       // CHANGED: current board rows, columns, cells (set from every zone's map)
+  const MAX_CELLS = 400;             // CHANGED: largest board accepted (e.g. 20 x 20)
+  const MAXCOL = 10;                 // CHANGED: most colours accepted
   const E = 255;
-  const NAMES = ['red', 'purple', 'yellow', 'green', 'blue', 'orange'];   // grows when a new colour shows up
-  const CI = Object.create(null);
+  const NAMES = ['red', 'purple', 'yellow', 'green', 'blue', 'orange'];   // CHANGED: grows when a new colour shows up
+  const CI = Object.create(null);    // CHANGED
   NAMES.forEach((nm, i) => { CI[nm] = i; });
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const sum = n => { let s = 0; for (let i = 0; i < MAXCOL; i++) s += n[i]; return s; };
+  const sum = n => { let s = 0; for (let i = 0; i < MAXCOL; i++) s += n[i]; return s; };   // CHANGED
   const needTxt = n => NAMES.map((nm, i) => n[i] > 0 ? n[i] + ' ' + nm : '').filter(Boolean).join(' + ') || 'nothing';
   // GitHub hides square brackets in logs, so swap them for round ones
   const safeText = obj => JSON.stringify(obj).replace(/\[/g, '(').replace(/\]/g, ')');
 
-  // colour number for a colour name, learned on the fly
+  // CHANGED: colour number for a colour name, learned on the fly
   function colourIndex(name) {
     if (typeof name !== 'string' || !name) throw new Error('Unknown colour ' + name);
     if (CI[name] === undefined) {
@@ -85,40 +73,6 @@ module.exports = async function runBlocksEvent(page) {
       console.log(`🎨 New colour seen: ${name} (now ${NAMES.length} colours known)`);
     }
     return CI[name];
-  }
-
-
-  // ==============================================================
-  // 🧾 RECORD OF WHAT THIS RUN DID (one entry per event)
-  // ==============================================================
-  // Counts only what THIS SCRIPT did: items collected, lives it spent entering zones, bombs it fired,
-  // packs it bought and the emeralds those packs cost. Hand purchases and conversions are never counted.
-
-  const records = new Map();   // eventId -> record
-
-  function getRecord(eventId, title, isFb, total, ownedNow) {
-    if (!records.has(eventId)) {
-      records.set(eventId, {
-        id: Number(eventId), title: String(title || ''), isFb: isFb === true,
-        total: Number(total) || 0, ownedStart: Number(ownedNow) || 0,
-        items: 0, lives: 0, bombs: 0, packs: 0, emeralds: 0
-      });
-    }
-    return records.get(eventId);
-  }
-
-  function printRecords() {   // never throws, prints nothing for an event where nothing happened
-    try {
-      for (const r of records.values()) {
-        if (!(r.lives > 0 || r.items > 0 || r.bombs > 0 || r.packs > 0 || r.emeralds > 0)) continue;
-        console.log('BLOCKS_JSON ' + safeText({
-          at: new Date().toISOString(),
-          event: r.id, name: r.title, live: !r.isFb,
-          items: r.items, owned: r.ownedStart + r.items, total: r.total,
-          lives: r.lives, bombs: r.bombs, packs: r.packs, emeralds: r.emeralds
-        }));
-      }
-    } catch (e) { /* the record must never break the run */ }
   }
 
 
@@ -265,10 +219,10 @@ module.exports = async function runBlocksEvent(page) {
   // 🧱 BOARD LOGIC (rules proven against real boards, about 270 moves)
   // ==============================================================
 
-  const seen = new Uint8Array(MAX_CELLS), stk = new Int16Array(MAX_CELLS), mask = new Uint8Array(MAX_CELLS);
+  const seen = new Uint8Array(MAX_CELLS), stk = new Int16Array(MAX_CELLS), mask = new Uint8Array(MAX_CELLS);   // CHANGED: sized for the largest board
 
   function findGroups(board) {
-    seen.fill(0, 0, N);
+    seen.fill(0, 0, N);   // CHANGED
     const groups = [];
     for (let i = 0; i < N; i++) {
       const col = board[i];
@@ -292,7 +246,7 @@ module.exports = async function runBlocksEvent(page) {
   // remove cells, the known blocks above fall straight down; the new top cells stay UNKNOWN (E) and are never guessed
   function applyClick(board, cells) {
     const nb = new Uint8Array(N);
-    mask.fill(0, 0, N);
+    mask.fill(0, 0, N);   // CHANGED
     for (const j of cells) mask[j] = 1;
     for (let c = 0; c < C; c++) {
       let w = R - 1;
@@ -327,10 +281,10 @@ module.exports = async function runBlocksEvent(page) {
     const cand = [];
     for (let r = 1; r <= R - 2; r++) {
       for (let c = 1; c <= C - 2; c++) {
-        const cnt = new Array(MAXCOL).fill(0);
+        const cnt = new Array(MAXCOL).fill(0);   // CHANGED
         for (let a = r - 1; a <= r + 1; a++) for (let b = c - 1; b <= c + 1; b++) { const v = board[a * C + b]; if (v !== E) cnt[v]++; }
         let g = 0;
-        for (let k = 0; k < MAXCOL; k++) g += Math.min(cnt[k], need[k] > 0 ? need[k] : 0);
+        for (let k = 0; k < MAXCOL; k++) g += Math.min(cnt[k], need[k] > 0 ? need[k] : 0);   // CHANGED
         if (g > 0) cand.push({ r, c, cnt, g });
       }
     }
@@ -350,7 +304,7 @@ module.exports = async function runBlocksEvent(page) {
         if (!chosen.every(x => compat(x, sp))) continue;
         const nr = Int16Array.from(rem);
         let eff = 0;
-        for (let k = 0; k < MAXCOL; k++) { const t = Math.min(sp.cnt[k], nr[k]); nr[k] -= t; eff += t; }
+        for (let k = 0; k < MAXCOL; k++) { const t = Math.min(sp.cnt[k], nr[k]); nr[k] -= t; eff += t; }   // CHANGED
         if (eff === 0) continue;
         const got = rec(i + 1, chosen.concat([sp]), nr, len - 1);
         if (got) return got;
@@ -399,10 +353,10 @@ module.exports = async function runBlocksEvent(page) {
         }
       }
       // collectable blocks: a small bonus so that useful set-ups survive the pruning (never used for the final choice)
-      const coll = new Array(MAXCOL).fill(0);
+      const coll = new Array(MAXCOL).fill(0);   // CHANGED
       for (const g of groups) coll[g.color] += g.cells.length;
       let pot = 0;
-      for (let c = 0; c < MAXCOL; c++) {
+      for (let c = 0; c < MAXCOL; c++) {   // CHANGED
         pot += 14 * Math.min(aimNeed[c], coll[c]);
         for (let i = 0; i < items.length; i++) if (i !== aimIdx) pot += 4 * Math.min(node.needs[i][c], coll[c]);
       }
@@ -470,7 +424,7 @@ module.exports = async function runBlocksEvent(page) {
   // 🎲 GAME STATE
   // ==============================================================
 
-  // the board size comes from the map itself, colours are learned as they appear
+  // CHANGED: the board size comes from the map itself, colours are learned as they appear
   function parseZone(z) {
     const map = z.map;
     if (!Array.isArray(map) || map.length === 0 || !Array.isArray(map[0]) || map[0].length === 0) throw new Error('The zone map is empty or has an unexpected shape.');
@@ -534,7 +488,7 @@ module.exports = async function runBlocksEvent(page) {
     };
   }
 
-  const sameBoard = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
+  const sameBoard = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };   // CHANGED
 
   async function enterZone(eventId, zoneRef, livesBefore) {
     console.log(`➡️ Entering zone ${zoneRef.id} (${zoneRef.name || ''}). Lives before: ${livesBefore}`);
@@ -550,8 +504,6 @@ module.exports = async function runBlocksEvent(page) {
     if (livesAfter !== livesBefore - 1) {
       throw new Error(`Lives did not drop by exactly 1 after entering (${livesBefore} -> ${livesAfter}). Stopping.`);
     }
-    const recE = records.get(eventId);   // one life spent by this script
-    if (recE) recE.lives++;
     console.log(`✅ Entered. Lives now: ${livesAfter}`);
     return { zone: parseZone(m.zone_info), pack: packFrom(m.zone_info) };
   }
@@ -628,8 +580,7 @@ module.exports = async function runBlocksEvent(page) {
   async function playZone(eventId, z0, pack, ownedRewards) {
 
     let st = z0;
-    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10));   // 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4
-    const recZ = records.get(eventId);   // the record of this event (may be undefined, always checked)
+    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10) + 1);
 
     const stats = await getStats();
     let emeralds = stats.emeralds;
@@ -637,7 +588,7 @@ module.exports = async function runBlocksEvent(page) {
     const emStart = emeralds;
 
     console.log(
-      `🧩 Zone ${st.id} | board ${R}x${C} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +
+      `🧩 Zone ${st.id} | board ${R}x${C} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +   // CHANGED: shows the board size
       `rewards owned ${ownedRewards} -> up to ${cap} certain bomb(s) per item`
     );
     st.rewards.forEach(rw => console.log(`   Item ${rw.idx + 1}: ${rw.done ? 'already done' : 'needs ' + needTxt(rw.need)}`));
@@ -717,7 +668,6 @@ module.exports = async function runBlocksEvent(page) {
           if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
           emeralds = Number(bm.lady_stats.emeralds);
           st.bombs = Number(bm.lady_boosters.bomb);
-          if (recZ) { recZ.packs++; recZ.emeralds += pack.price; }   // the purchase matched, so it is recorded
           console.log(`✅ Bought. Emeralds ${emeralds}, bombs ${st.bombs}.`);
         }
 
@@ -776,7 +726,7 @@ module.exports = async function runBlocksEvent(page) {
       const nst = out.nst;
 
       // the real board must match what we predicted for every known cell
-      if (nst.board.length !== st.board.length) throw new Error('The board size changed during the zone. Stopping.');
+      if (nst.board.length !== st.board.length) throw new Error('The board size changed during the zone. Stopping.');   // CHANGED
       const pb = applyClick(st.board, opt.cells);
       let bad = 0;
       for (let i = 0; i < N; i++) if (pb[i] !== E && pb[i] !== nst.board[i]) bad++;
@@ -788,8 +738,7 @@ module.exports = async function runBlocksEvent(page) {
 
       const dropped = nst.rewards.filter((r, i) => r.done && st.rewards[i] && !st.rewards[i].done).map(r => r.idx + 1);
 
-      if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; if (recZ) recZ.bombs++; }   // record the bomb
-      if (recZ && dropped.length) recZ.items += dropped.length;   // record the items collected
+      if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; }
 
       emeralds = out.em;
       credits = out.cr;
@@ -819,8 +768,6 @@ module.exports = async function runBlocksEvent(page) {
       if (round === 0) {
         console.log(`🧩 ${s.ev.title || title} (${eventId}) | flashback: ${s.ev.is_flashback} | can be played: ${s.ev.can_be_played} | lives ${s.lives} | rewards owned ${s.owned}/${s.ev.total_rewards_count ? s.ev.total_rewards_count.total : '?'}`);
         if (s.ev.can_be_played !== true) { console.log('⏭️ The game says this event cannot be played right now. Skipping.'); return; }
-        // start the record of this event (what it looked like before this run did anything)
-        getRecord(eventId, s.ev.title || title, s.ev.is_flashback === true, s.ev.total_rewards_count ? s.ev.total_rewards_count.total : 0, s.owned);
       }
 
       // ---- we are inside a zone
@@ -953,56 +900,45 @@ module.exports = async function runBlocksEvent(page) {
   // 🚀 MAIN
   // ==============================================================
 
-  try {   // whatever happens below, the record lines are printed at the end (see finally)
+  const header = await readHeader();
+  const blocksBanners = header.banners.filter(b => b.type === 'blocks');
+  const liveEvents = blocksBanners.filter(b => !b.isFb);
+  const fbEvents = blocksBanners.filter(b => b.isFb);
 
-    const header = await readHeader();
-    const blocksBanners = header.banners.filter(b => b.type === 'blocks');
-    const liveEvents = blocksBanners.filter(b => !b.isFb);
-    const fbEvents = blocksBanners.filter(b => b.isFb);
+  console.log(`🧩 Blocks: ${liveEvents.length} live event(s), ${fbEvents.length} active flashback(s) in the header.`);
 
-    console.log(`🧩 Blocks: ${liveEvents.length} live event(s), ${fbEvents.length} active flashback(s) in the header.`);
+  for (const b of liveEvents) {
+    console.log(DIVIDER);
+    console.log(`📺 Live blocks event "${b.title}" (${b.id}). Playing it.`);
+    await playEvent(b.id, b.title);
+  }
 
-    for (const b of liveEvents) {
-      console.log(DIVIDER);
-      console.log(`📺 Live blocks event "${b.title}" (${b.id}). Playing it.`);
-      await playEvent(b.id, b.title);
-    }
+  for (const b of fbEvents) {
+    console.log(DIVIDER);
+    console.log(`📺 Active blocks flashback "${b.title}" (${b.id}). Playing it.`);
+    await playEvent(b.id, b.title);
+  }
 
-    for (const b of fbEvents) {
-      console.log(DIVIDER);
-      console.log(`📺 Active blocks flashback "${b.title}" (${b.id}). Playing it.`);
-      await playEvent(b.id, b.title);
-    }
-
-    if (fbEvents.length === 0 && !ACTIVATE_FLASHBACKS) {   // NEW: switch is off
-
-      console.log(DIVIDER);
-      console.log('⏸️ Blocks flashback activation is switched OFF. Nothing is activated.');   // NEW
-
-    } else if (fbEvents.length === 0) {   // CHANGED (was: if (fbEvents.length === 0))
-
-      console.log(DIVIDER);
-      const h = await readHeader();
-
-      if (h.banners.some(b => b.isFb)) {
-        console.log('⏭️ Another flashback (not blocks) is in the slot. Nothing is activated.');
-      } else if (!h.emptyEventSlot) {
-        console.log('⏭️ No empty flashback event slot is showing. Nothing is activated.');
-      } else {
-        console.log('🔎 The flashback slot is empty. Looking for a free blocks flashback...');
-        const act = await tryActivate();
-        if (act) {
-          console.log(DIVIDER);
-          await playEvent(act.id, act.title);
-        }
-      }
-    }
+  if (fbEvents.length === 0) {
 
     console.log(DIVIDER);
-    console.log('🏁 Blocks finished.');
+    const h = await readHeader();
 
-  } finally {
-    printRecords();
+    if (h.banners.some(b => b.isFb)) {
+      console.log('⏭️ Another flashback (not blocks) is in the slot. Nothing is activated.');
+    } else if (!h.emptyEventSlot) {
+      console.log('⏭️ No empty flashback event slot is showing. Nothing is activated.');
+    } else {
+      console.log('🔎 The flashback slot is empty. Looking for a free blocks flashback...');
+      const act = await tryActivate();
+      if (act) {
+        console.log(DIVIDER);
+        await playEvent(act.id, act.title);
+      }
+    }
   }
+
+  console.log(DIVIDER);
+  console.log('🏁 Blocks finished.');
 
 };
