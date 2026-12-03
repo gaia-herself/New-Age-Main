@@ -10,6 +10,8 @@
 //   Opens beauty_pageant.php once. Reads blue energy and tickets by fetch.
 //   Spends tickets above TICKET_RESERVE (even with under 2 blue energy),
 //   then judges one duel (random winner) and repeats while blue energy is 2+.
+//   A bad duel reply: wait 0.5 s and ask again, for up to 10 seconds.
+//   No wait after a judging.
 //   Tickets earned by the LAST judging are left for a later call.
 //
 // SAFETY
@@ -25,15 +27,16 @@ module.exports = async function runBurnEnergy(page) {
   const ARENA_AJAX = '/ajax/arena.php';
   const PAGEANT_AJAX = '/ajax/beauty_pageant.php';
 
-  const ARENA_ROUNDS = 3;          // check-and-spend rounds
-  const JUDGE_TRIES = 5;           // bad duel replies before a judging is skipped
-  const MAX_SKIPS_IN_ROW = 3;      // skipped judgings before the pageant stops
-  const MAX_JUDGINGS = 100;        // safety net only
+  const ARENA_ROUNDS = 3;             // check-and-spend rounds
+  const JUDGE_WINDOW_MS = 10000;      // CHANGED: keep asking for a duel this long before skipping
+  const JUDGE_RETRY_PAUSE_MS = 500;   // CHANGED: pause after a bad duel reply only
+  const MAX_SKIPS_IN_ROW = 3;         // skipped judgings before the pageant stops
+  const MAX_JUDGINGS = 100;           // safety net only
 
   const reserveRaw = Number(process.env.TICKET_RESERVE ?? 90);
   const TICKET_RESERVE = Number.isFinite(reserveRaw) ? reserveRaw : 90;
 
-  let diamonds = null;             // last known diamond count
+  let diamonds = null;                // last known diamond count
 
 
   // ==============================================================
@@ -254,10 +257,18 @@ module.exports = async function runBurnEnergy(page) {
 
   }
 
-  // asks for a duel; a bad reply is asked again right away, up to JUDGE_TRIES
+  // CHANGED: asks for a duel; after a bad reply waits 0.5 s and asks again, for up to 10 s
   async function getDuel() {
 
-    for (let attempt = 1; attempt <= JUDGE_TRIES; attempt++) {
+    const t0 = Date.now();
+    let tries = 0;
+    let lastReason = '';
+
+    const seconds = () => ((Date.now() - t0) / 1000).toFixed(1);
+
+    while (Date.now() - t0 < JUDGE_WINDOW_MS) {
+
+      tries++;
 
       try {
 
@@ -265,19 +276,23 @@ module.exports = async function runBurnEnergy(page) {
         const ladies = [...String(res?.html || '').matchAll(/<a id="ladyIdContainer-(\d+)-([^"]+)"/g)];
 
         if (res?.duel_id && ladies.length === 2) {
+          if (tries > 1) console.log(`⌛ Duel received after ${tries} tries (${seconds()}s).`);
           return {
             duelId: res.duel_id,
             ladies: ladies.map(m => ({ id: m[1], gameId: m[2] }))
           };
         }
 
-        console.log(`⚠️ Bad duel reply ${attempt}/${JUDGE_TRIES} (status ${res?.status}${res?.message ? ', ' + res.message : ''})`);
+        lastReason = `status ${res?.status}${res?.message ? ', ' + res.message : ''}`;
 
       } catch (err) {
-        console.log(`⚠️ Duel request ${attempt}/${JUDGE_TRIES} failed: ${err.message}`);
+        lastReason = err.message;
       }
+
+      await page.waitForTimeout(JUDGE_RETRY_PAUSE_MS);   // CHANGED
     }
 
+    console.log(`⚠️ No duel after ${tries} tries (${seconds()}s). Last reply: ${lastReason}`);
     return null;
 
   }
