@@ -7,7 +7,7 @@
 // 3) if there is no blocks flashback and the flashback slot is empty:
 //    activate the FIRST free blocks flashback of the game's list, then play it
 //    (another flashback type in the slot -> nothing is activated)
-//    NEW: step 3 only happens when the switch ACTIVATE_FLASHBACKS is true
+//    Step 3 only happens when the switch ACTIVATE_FLASHBACKS is true
 //
 // Playing: needs 1 life to enter (lives are NEVER bought). Enters the first unlocked,
 // unfinished zone, plays it, and leaves it (free) when clicks are used up and an item
@@ -22,7 +22,10 @@
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
 // Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
-// A 5-pack is bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
+// PACKS: bombs are bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
+//   More than NEAR_END_ITEMS items left in the event: the pack that is cheapest per bomb (5-pack),
+//   or the cheapest way to cover the missing bombs if that pack cannot be afforded.
+//   NEAR_END_ITEMS or fewer items left: always the cheapest way to cover the missing bombs.
 // Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
 //
 // Board size is read from every zone's map (any rows x columns), and colours are learned on the
@@ -36,19 +39,20 @@
 module.exports = async function runBlocksEvent(page) {
 
   // ==============================================================
-  // 🔘 NEW: SWITCH FOR ACTIVATING NEW BLOCKS FLASHBACKS
+  // 🔘 SWITCH FOR ACTIVATING NEW BLOCKS FLASHBACKS
   //    true  = activate a free blocks flashback when the slot is empty
   //    false = never activate one
   //    Live events and an already active blocks flashback are played either way.
   // ==============================================================
-  const ACTIVATE_FLASHBACKS = false;   // NEW
+  const ACTIVATE_FLASHBACKS = false;
 
   const T0 = Date.now();
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
-  const EMERALD_FLOOR = 100;        // a bomb pack is only bought if emeralds after paying stay at or above this
+  const EMERALD_FLOOR = 100;        // bombs are only bought if emeralds after paying stay at or above this
+  const NEAR_END_ITEMS = 2;         // PACKS: this many items left in the event (or fewer) = buy only what is missing
   const MAX_BOMB_CAP = 4;           // hard maximum of certain bombs per item
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
@@ -92,7 +96,7 @@ module.exports = async function runBlocksEvent(page) {
   // 🧾 RECORD OF WHAT THIS RUN DID (one entry per event)
   // ==============================================================
   // Counts only what THIS SCRIPT did: items collected, lives it spent entering zones, bombs it fired,
-  // packs it bought and the emeralds those packs cost. Hand purchases and conversions are never counted.
+  // purchases it made and the emeralds they cost. Hand purchases and conversions are never counted.
 
   const records = new Map();   // eventId -> record
 
@@ -502,18 +506,50 @@ module.exports = async function runBlocksEvent(page) {
     };
   }
 
-  // cheapest emeralds-only bomb pack per bomb (the 5-pack for 40 emeralds in all events seen)
-  function packFrom(z) {
-    let pack = null;
+  // PACKS: every bomb pack that is paid with emeralds only
+  function packsFrom(z) {
+    const packs = [];
     try {
       for (const p of z.boosters_packs.bomb) {
         const pr = p.price;
-        if (pr && pr.emeralds && !pr.credits && !pr.dollars && (!pack || pr.emeralds / p.amount < pack.price / pack.amount)) {
-          pack = { id: p.id, amount: p.amount, price: pr.emeralds };
+        if (pr && pr.emeralds && !pr.credits && !pr.dollars && Number(p.amount) > 0) {
+          packs.push({ id: p.id, amount: Number(p.amount), price: Number(pr.emeralds) });
         }
       }
-    } catch (e) { pack = null; }
-    return pack;
+    } catch (e) { return []; }
+    return packs;
+  }
+
+  // PACKS: the cheapest list of purchases giving at least `missing` bombs (tie: more bombs, then fewer purchases)
+  function cheapestCover(packs, missing) {
+    const best = [{ cost: 0, bombs: 0, list: [] }];
+    for (let n = 1; n <= missing; n++) {
+      let pick = null;
+      for (const p of packs) {
+        const prev = best[Math.max(0, n - p.amount)];
+        if (!prev) continue;
+        const cand = { cost: prev.cost + p.price, bombs: prev.bombs + p.amount, list: prev.list.concat([p]) };
+        if (!pick || cand.cost < pick.cost ||
+            (cand.cost === pick.cost && (cand.bombs > pick.bombs || (cand.bombs === pick.bombs && cand.list.length < pick.list.length)))) {
+          pick = cand;
+        }
+      }
+      best[n] = pick;
+    }
+    return best[missing] || null;
+  }
+
+  // PACKS: what to buy for `missing` bombs, or null if it cannot be done while keeping the emerald floor
+  function purchaseFor(packs, missing, itemsLeft, emeralds) {
+    if (missing <= 0) return { cost: 0, bombs: 0, list: [] };
+    if (!packs.length) return null;
+    const affordable = cost => emeralds - cost >= EMERALD_FLOOR;
+    if (itemsLeft > NEAR_END_ITEMS) {
+      const main = packs.slice().sort((a, b) => (a.price / a.amount) - (b.price / b.amount))[0];
+      if (main.amount >= missing && affordable(main.price)) return { cost: main.price, bombs: main.amount, list: [main] };
+    }
+    const cover = cheapestCover(packs, missing);
+    return cover && affordable(cover.cost) ? cover : null;
   }
 
   async function readEvent(eventId) {
@@ -523,13 +559,15 @@ module.exports = async function runBlocksEvent(page) {
     if (!ev) throw new Error('Blocks event data is missing from the reply.');
     const lives = Number(ev.enter_zone_info && ev.enter_zone_info.lives_amount);
     if (!Number.isFinite(lives)) throw new Error('Could not read the number of lives.');
-    let zone = null, pack = null;
-    if (ev.zone_info && Array.isArray(ev.zone_info.map)) { zone = parseZone(ev.zone_info); pack = packFrom(ev.zone_info); }
+    let zone = null, packs = [];                                                                  // PACKS
+    if (ev.zone_info && Array.isArray(ev.zone_info.map)) { zone = parseZone(ev.zone_info); packs = packsFrom(ev.zone_info); }   // PACKS
     const owned = Number(ev.total_rewards_count && ev.total_rewards_count.owned);
+    const total = Number(ev.total_rewards_count && ev.total_rewards_count.total);                  // PACKS
     return {
-      ev, lives, zone, pack,
+      ev, lives, zone, packs,                                                                     // PACKS
       zones: Array.isArray(ev.zones_info) ? ev.zones_info : [],
       owned: Number.isFinite(owned) ? owned : 0,
+      total: Number.isFinite(total) ? total : 0,                                                  // PACKS
       regen: Number(ev.enter_zone_info && ev.enter_zone_info.timeleft_until_next_free_life)
     };
   }
@@ -553,7 +591,7 @@ module.exports = async function runBlocksEvent(page) {
     const recE = records.get(eventId);   // one life spent by this script
     if (recE) recE.lives++;
     console.log(`✅ Entered. Lives now: ${livesAfter}`);
-    return { zone: parseZone(m.zone_info), pack: packFrom(m.zone_info) };
+    return { zone: parseZone(m.zone_info), packs: packsFrom(m.zone_info) };                       // PACKS
   }
 
   // Leaving is free. A reply other than status 1 is only logged, the caller re-reads the state.
@@ -625,7 +663,7 @@ module.exports = async function runBlocksEvent(page) {
   // ==============================================================
   // Returns 'done' (every item collected or the zone closed) or 'exhausted' (clicks over, an item is open).
 
-  async function playZone(eventId, z0, pack, ownedRewards) {
+  async function playZone(eventId, z0, packs, ownedRewards, totalRewards) {                       // PACKS
 
     let st = z0;
     const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10));   // 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4
@@ -634,18 +672,22 @@ module.exports = async function runBlocksEvent(page) {
     const stats = await getStats();
     let emeralds = stats.emeralds;
     let credits = stats.credits;
-    const emStart = emeralds;
+    let emSpent = 0;                                                                              // PACKS
+    let collectedHere = 0;                                                                        // PACKS
+
+    // items still missing in the whole event (unknown total counts as "not near the end")
+    const itemsLeft = () => totalRewards > 0 ? totalRewards - ownedRewards - collectedHere : Infinity;   // PACKS
 
     console.log(
       `🧩 Zone ${st.id} | board ${R}x${C} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +
-      `rewards owned ${ownedRewards} -> up to ${cap} certain bomb(s) per item`
+      `rewards owned ${ownedRewards} -> up to ${cap} certain bomb(s) per item | items left in event ${totalRewards > 0 ? itemsLeft() : '?'}`   // PACKS
     );
     st.rewards.forEach(rw => console.log(`   Item ${rw.idx + 1}: ${rw.done ? 'already done' : 'needs ' + needTxt(rw.need)}`));
 
     const used = {};
     let aimId = null, locked = null, move = 0, bombsFired = 0, wasted = 0;
 
-    const finishLog = why => console.log(`🏁 Zone ${st.id}: ${why} | bombs fired ${bombsFired} | clicks that counted for nothing ${wasted} | emeralds spent ${emStart - emeralds}`);
+    const finishLog = why => console.log(`🏁 Zone ${st.id}: ${why} | bombs fired ${bombsFired} | clicks that counted for nothing ${wasted} | emeralds spent ${emSpent}`);   // PACKS
 
     for (;;) {
 
@@ -658,8 +700,13 @@ module.exports = async function runBlocksEvent(page) {
 
       const slow = Date.now() - T0 > SOFT_DEADLINE_MS;
       const W = slow ? 40 : BEAM_W;
-      const buyable = !!pack && (emeralds - pack.price >= EMERALD_FLOOR);
-      const lenFor = id => Math.max(0, Math.min(cap - (used[id] || 0), st.bombs + (buyable ? pack.amount : 0)));
+      // PACKS: longest chain allowed = what we hold, plus what we can afford to buy
+      const lenFor = id => {
+        for (let L = Math.max(0, cap - (used[id] || 0)); L > 0; L--) {
+          if (purchaseFor(packs, L - st.bombs, itemsLeft(), emeralds)) return L;
+        }
+        return 0;
+      };
 
       const items = open.map(r => ({ id: r.id, idx: r.idx, need: Int16Array.from(r.need), total: Math.max(1, sum(r.need)) }));
 
@@ -704,21 +751,30 @@ module.exports = async function runBlocksEvent(page) {
         opt = { type: 'bomb', cells: bombCells(sp.r, sp.c), r: sp.r, c: sp.c };
         why = `CERTAIN: ${plan.length} bomb(s), top to bottom, cover everything item ${t.idx + 1} still needs (${needTxt(t.need)}); ` +
               `no click-only finish exists on the known blocks, and waiting would not shorten the chain.`;
-        if (st.bombs < plan.length) {
-          if (!buyable) throw new Error('Internal check: a pack is needed but not allowed.');
-          console.log(`🛒 Buying the ${pack.amount}-pack for ${pack.price} emeralds (certain chain of ${plan.length}, emeralds ${emeralds}, floor ${EMERALD_FLOOR}).`);
-          const bres = await runGraphQL({ operationName: 'BuyBoosterPack', query: BUY_QUERY, variables: { eventId, booster: 'bomb', packId: pack.id } });
-          const bd = gqlCheck(bres, 'Buy bombs');
-          const bm = bd && bd.blocks && bd.blocks.BuyBoosterPackMutation;
-          if (!bm || bm.status !== 1) throw new Error('Unexpected reply to the bomb purchase: ' + safeText(bres).slice(0, 300));
-          const okBuy = Number(bm.lady_boosters.bomb) === st.bombs + pack.amount &&
-                        Number(bm.lady_stats.emeralds) === emeralds - pack.price &&
-                        Number(bm.lady_stats.credits) === credits;
-          if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
-          emeralds = Number(bm.lady_stats.emeralds);
-          st.bombs = Number(bm.lady_boosters.bomb);
-          if (recZ) { recZ.packs++; recZ.emeralds += pack.price; }   // the purchase matched, so it is recorded
-          console.log(`✅ Bought. Emeralds ${emeralds}, bombs ${st.bombs}.`);
+
+        if (st.bombs < plan.length) {                                                             // PACKS (whole block)
+          const missing = plan.length - st.bombs;
+          const buy = purchaseFor(packs, missing, itemsLeft(), emeralds);
+          if (!buy) throw new Error('Internal check: bombs are needed but buying them is not allowed.');
+          console.log(
+            `🛒 Certain chain of ${plan.length}, holding ${st.bombs}, missing ${missing} | items left in event ${totalRewards > 0 ? itemsLeft() : '?'} | ` +
+            `buying ${buy.list.map(p => p.amount).join(' + ')} bomb(s) for ${buy.cost} emeralds (have ${emeralds}, floor ${EMERALD_FLOOR}).`
+          );
+          for (const p of buy.list) {   // one purchase at a time, never retried
+            const bres = await runGraphQL({ operationName: 'BuyBoosterPack', query: BUY_QUERY, variables: { eventId, booster: 'bomb', packId: p.id } });
+            const bd = gqlCheck(bres, 'Buy bombs');
+            const bm = bd && bd.blocks && bd.blocks.BuyBoosterPackMutation;
+            if (!bm || bm.status !== 1) throw new Error('Unexpected reply to the bomb purchase: ' + safeText(bres).slice(0, 300));
+            const okBuy = Number(bm.lady_boosters.bomb) === st.bombs + p.amount &&
+                          Number(bm.lady_stats.emeralds) === emeralds - p.price &&
+                          Number(bm.lady_stats.credits) === credits;
+            if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
+            emeralds = Number(bm.lady_stats.emeralds);
+            st.bombs = Number(bm.lady_boosters.bomb);
+            emSpent += p.price;
+            if (recZ) { recZ.packs++; recZ.emeralds += p.price; }   // the purchase matched, so it is recorded
+            console.log(`✅ Bought ${p.amount} for ${p.price}. Emeralds ${emeralds}, bombs ${st.bombs}.`);
+          }
         }
 
       } else {
@@ -790,6 +846,7 @@ module.exports = async function runBlocksEvent(page) {
 
       if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; if (recZ) recZ.bombs++; }   // record the bomb
       if (recZ && dropped.length) recZ.items += dropped.length;   // record the items collected
+      collectedHere += dropped.length;                                                            // PACKS
 
       emeralds = out.em;
       credits = out.cr;
@@ -837,7 +894,7 @@ module.exports = async function runBlocksEvent(page) {
         }
 
         console.log(`📍 Already inside zone ${s.zone.id} (${s.zone.left} clicks left). Continuing there.`);
-        const result = await playZone(eventId, s.zone, s.pack, s.owned);
+        const result = await playZone(eventId, s.zone, s.packs, s.owned, s.total);                // PACKS
 
         if (result === 'exhausted') {
           exits++;
@@ -866,7 +923,7 @@ module.exports = async function runBlocksEvent(page) {
       }
 
       const entered = await enterZone(eventId, next, s.lives);
-      const result = await playZone(eventId, entered.zone, entered.pack, s.owned);
+      const result = await playZone(eventId, entered.zone, entered.packs, s.owned, s.total);      // PACKS
 
       if (result === 'exhausted') {
         exits++;
@@ -974,12 +1031,12 @@ module.exports = async function runBlocksEvent(page) {
       await playEvent(b.id, b.title);
     }
 
-    if (fbEvents.length === 0 && !ACTIVATE_FLASHBACKS) {   // NEW: switch is off
+    if (fbEvents.length === 0 && !ACTIVATE_FLASHBACKS) {   // switch is off
 
       console.log(DIVIDER);
-      console.log('⏸️ Blocks flashback activation is switched OFF. Nothing is activated.');   // NEW
+      console.log('⏸️ Blocks flashback activation is switched OFF. Nothing is activated.');
 
-    } else if (fbEvents.length === 0) {   // CHANGED (was: if (fbEvents.length === 0))
+    } else if (fbEvents.length === 0) {
 
       console.log(DIVIDER);
       const h = await readHeader();
