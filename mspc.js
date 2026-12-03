@@ -185,71 +185,121 @@ async function login(page, account) {
 
 
 // ================================================================
-// 🎁 DAILY REWARD COLLECTION
+// 🎁 DAILY REWARD COLLECTION  (CHANGED: only today's reward)
 // ================================================================
+//
+// Reads the Daily Rewards popup once. The day that can be collected is
+// marked "today" by the game. Only that day is requested, once, with no
+// retry. "collected" and "locked" days are never requested.
+// This function never stops the account: problems are only logged.
 
 async function collectDailyReward(page) {
 
   console.log(DIVIDER);
   console.log("🎁 Starting daily reward collection...");
-  console.log("📡 Endpoint: /ajax/daily_rewards.php");
-  console.log("🔁 Will attempt dates 1 → 7");
 
-  for (let date = 1; date <= 7; date++) {
+  // one request from inside the page, with a 60 s limit
+  async function send(body) {
 
-    try {
+    return await page.evaluate(async (body) => {
 
-      console.log(`➡️ Sending daily reward request for date = ${date}...`);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
 
-      const response = await page.evaluate(async (date) => {
+      try {
 
         const res = await fetch(
           'https://v3.g.ladypopular.com/ajax/daily_rewards.php',
           {
             method: 'POST',
             headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
+              'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
               'X-Requested-With': 'XMLHttpRequest'
             },
-            body: new URLSearchParams({
-              type: 'collectSevenDayReward',
-              date: date
-            }),
-            credentials: 'same-origin'
+            body: new URLSearchParams(body).toString(),
+            credentials: 'same-origin',
+            signal: ctrl.signal
           }
         );
 
         return await res.json();
 
-      }, date);
-
-      console.log(
-        `📦 Date ${date} → status=${response.status}` +
-        (response.message ? ` | message="${response.message}"` : '')
-      );
-
-      if (response.status === 1) {
-
-        console.log(
-          `🎉 Daily reward successfully collected for date ${date}.`
-        );
-
-        console.log(
-          "⛔ Future dates will be locked. Stopping further requests."
-        );
-
-        break;
+      } finally {
+        clearTimeout(timer);
       }
 
-      await page.waitForTimeout(500);
+    }, body);
 
-    } catch (err) {
+  }
 
-      console.log(
-        `❌ Daily reward request failed for date ${date}: ${err.message}`
-      );
+  try {
+
+    // ---- 1) read the popup
+    const popup = await send({ type: 'dailyRewards' });
+
+    if (!popup || popup.status !== 1 || typeof popup.popup !== 'string') {
+
+      console.log(`⚠️ Could not read the daily rewards popup (status ${popup && popup.status}). Nothing collected.`);
+
+    } else {
+
+      const days = await page.evaluate((html) => {
+
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+
+        return [...doc.querySelectorAll('.seven-day-box[data-day]')].map(box => ({
+          day: Number(box.getAttribute('data-day')),
+          ready: box.classList.contains('today') &&
+                 !box.classList.contains('collected') &&
+                 !box.classList.contains('locked'),
+          collected: box.classList.contains('collected')
+        }));
+
+      }, popup.popup);
+
+      const today = days.find(d => d.ready && Number.isInteger(d.day));
+
+      if (days.length === 0) {
+
+        console.log('⚠️ No daily reward boxes found in the popup. Nothing collected.');
+
+      } else if (!today) {
+
+        const done = days.filter(d => d.collected).map(d => d.day).join(', ') || 'none';
+
+        console.log(`ℹ️ No daily reward available right now. Collected days: ${done} | can_collect_any: ${popup.can_collect_any}`);
+
+      } else {
+
+        // ---- 2) collect only that day
+        console.log(`➡️ Day ${today.day} is ready. Collecting it...`);
+
+        const res = await send({ type: 'collectSevenDayReward', date: String(today.day) });
+
+        if (res && res.status === 1) {
+
+          const won = ((res.rewards && res.rewards.regular) || [])
+            .map(r => `${r.amount} ${r.type_name}`)
+            .join(', ');
+
+          console.log(`🎉 Daily reward collected for day ${today.day}: ${won || 'nothing listed'}`);
+
+        } else {
+
+          console.log(
+            `⚠️ Day ${today.day} was not collected (status ${res && res.status}` +
+            `${res && res.message ? ', ' + res.message : ''}).`
+          );
+
+        }
+
+      }
 
     }
+
+  } catch (err) {
+
+    console.log(`❌ Daily reward failed: ${err.message}`);
 
   }
 
