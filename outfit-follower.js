@@ -15,7 +15,7 @@
 
 const BASE = 'https://v3.g.ladypopular.com';
 const DEFAULT_NAMES = ['f1', 'f2', 'f3'];
-const EVENING_FROM_HOUR = 12;
+const EVENING_FROM_HOUR = 8;
 const DRY_RUN = process.env.OUTFIT_DRY_RUN === '1';
 const MAIN_LADY_ID = String(process.env.MAIN_LADY_ID || '8859158');
 const SALON = '/ajax/beauty_salon_lady.php';
