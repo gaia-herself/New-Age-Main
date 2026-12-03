@@ -53,12 +53,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package.json') }}     # CHANGED (was package-lock.json)
           restore-keys: |
             ${{ runner.os }}-playwright-
 
       - name: 🌐 Install Playwright browsers
-        run: npx playwright install chromium --with-deps
+        run: npx playwright install chromium                                    # CHANGED (removed --with-deps)
 
       - name: 🚀 Run mspc.js script
         run: node mspc.js
