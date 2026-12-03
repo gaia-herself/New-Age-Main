@@ -11,7 +11,7 @@ const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 // ---------------------------- SETTINGS ----------------------------
 const BANNER_IS_FLASHBACK = '';   // '' = live event | '1' = flashback event (use '1' ONLY for testing)
 const MIN_EMERALDS = 15;           // needs MORE than this to start playing and for every paid flip
-const WAIT_LIMIT_SECONDS = 300;    // wait for the free Start only when it is this close (5 minutes)
+const WAIT_LIMIT_SECONDS = 120;    // wait for the free Start only when it is this close (5 minutes)
 const AFTER_START_WAIT_MS = 3000;  // time for the board to finish shuffling after Start
 const REQUEST_TIMEOUT_MS = 60000;  // wait this long for every reply, never retry
 

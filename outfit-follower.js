@@ -1,7 +1,8 @@
 // outfit-follower.js
-// MORNING (server time before noon): every account switches to its own saved F1/F2/F3 outfit.
-// EVENING (noon to midnight): follower accounts (never main) copy main's look from the board,
+// MORNING (server time before EVENING_FROM_HOUR): every account switches to its own saved F1/F2/F3 outfit.
+// EVENING (EVENING_FROM_HOUR to midnight): follower accounts (never main) copy main's look from the board,
 // only if the record is for today, says "dress up", and the account can complete the look.
+// SHORTCUT: if the account already wears exactly main's pieces, colours and makeup, nothing else is done.
 // Per piece, in this order:
 //   1) the account owns the exact colour -> use it
 //   2) "Any colour" is ticked on the board -> wear the owned colour of that item that is closest to main's colour
@@ -23,7 +24,7 @@ const MAX_WARDROBE_PAGES = 100;   // pages per wardrobe category (about 18 items
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const pad = (n) => String(n).padStart(2, '0');
 
-// ---------------------------------------------------------------- NEW: colour table (clothes colours 1-89, average RGB of the game's swatch)
+// ---------------------------------------------------------------- colour table (clothes colours 1-89, average RGB of the game's swatch)
 const COLOUR_RGB = {
   1: [236,236,236], 2: [20,20,20], 3: [21,167,223], 4: [20,91,159], 5: [20,95,90], 6: [55,149,63], 7: [138,189,72],
   8: [235,225,20], 9: [129,51,216], 10: [229,122,174], 11: [199,22,105], 12: [153,29,32], 13: [221,44,49],
@@ -41,7 +42,7 @@ const COLOUR_RGB = {
   80: [33,53,21], 81: [110,123,9], 82: [108,97,60], 83: [121,144,152], 84: [90,50,56], 85: [144,95,77],
   86: [242,113,132], 87: [117,47,143], 88: [195,135,180], 89: [106,126,166]
 };
-// NEW: the game's colour families (palettes). Family 1 is black and white together, so it is never used as a guide.
+// the game's colour families (palettes). Family 1 is black and white together, so it is never used as a guide.
 const PALETTES = {
   1: [1, 2],
   6: [6, 59, 21, 43, 72, 63, 5, 27, 39, 57, 7, 34, 81, 80, 82],
@@ -57,7 +58,7 @@ const PALETTES = {
 const FAMILY_OF = {};
 Object.keys(PALETTES).forEach(p => PALETTES[p].forEach(c => { FAMILY_OF[c] = Number(p); }));
 
-// NEW: perceptual colour distance ("redmean"); unknown colours fall back to a huge number plus the id gap
+// perceptual colour distance ("redmean"); unknown colours fall back to a huge number plus the id gap
 function colourDistance(a, b) {
   const A = COLOUR_RGB[a], B = COLOUR_RGB[b];
   if (!A || !B) return 1e6 + Math.abs(a - b);
@@ -66,7 +67,7 @@ function colourDistance(a, b) {
   return Math.sqrt((2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db);
 }
 
-// NEW: from the colours the account owns, pick the one closest to the wanted colour.
+// from the colours the account owns, pick the one closest to the wanted colour.
 // Same family first (except family 1, black/white, which is judged by RGB only), then everything owned. Ties go to the lower id.
 function pickColour(wanted, ownedList) {
   if (!ownedList.length) return null;
@@ -245,6 +246,8 @@ function makeupBody(entries) {
 }
 const entryKey = (d) => `${Number(d.type)}:${Number(d.num)}:${Number(d.color)}:${d.size === undefined ? '' : Number(d.size)}`;
 const keysOf = (entries) => entries.map(entryKey).sort().join(',');
+// list of worn pieces as one comparable string
+const piecesKey = (list) => list.map(w => `${w.itemId}:${w.colour}`).sort().join(',');   // CHANGED (A)
 
 // every item of one salon category (the category id is the item type), following the pages
 async function salonItems(page, type) {
@@ -316,12 +319,33 @@ async function dressFromBoard(page, clock) {
   const look = (rec.look || []).slice().sort((a, b) => b.layer - a.layer);
   if (look.length === 0) { log('ℹ️ The record has no worn items. Staying in the default outfit.'); return null; }
 
+  const wanted = Array.isArray(rec.appearance) ? rec.appearance.map(d => {
+    const e = { type: Number(d.type), num: Number(d.num), color: Number(d.color) };
+    if (d.size !== undefined && d.size !== null) e.size = Number(d.size);
+    return e;
+  }) : [];
+
+  // CHANGED (A): already wearing exactly main's pieces, colours and makeup? Then nothing else to do.
+  let mine = null;
+  try { mine = await readLook(page); }
+  catch (e) { log(`ℹ️ Quick check of the current look failed (${e.message}). Doing the full check.`); }
+
+  if (mine && mine.appearance) {
+    const sameClothes = piecesKey(mine.worn) === piecesKey(look);
+    const sameMakeup = wanted.length === 0 || keysOf(wanted) === keysOf(appearanceEntries(mine.appearance));
+    if (sameClothes && sameMakeup) {
+      const note = wanted.length === 0 ? 'makeup kept (none published)' : 'makeup already main\'s';
+      log('✅ Already wearing main\'s look. Nothing to change.');
+      return `✅ Outfit follower: look already on and confirmed (${look.length} pieces), ${note}.`;
+    }
+  }
+
   // does this account own every piece? (event items are checked like any other piece)
   const cats = [...new Set(look.map(l => l.category))];
   const owned = {};
-  for (const cat of cats) { owned[cat] = await ownedRows(page, cat); await sleep(400); }
+  for (const cat of cats) { owned[cat] = await ownedRows(page, cat); }   // CHANGED (B): no pause after each category
 
-  // CHANGED: per piece: exact colour -> closest owned colour (if "Any colour") -> skip (if "Minor") -> drop the look
+  // per piece: exact colour -> closest owned colour (if "Any colour") -> skip (if "Minor") -> drop the look
   const rows = [], missing = [], swaps = [], skipped = [];
   for (const l of look) {
     const have = (owned[l.category] && owned[l.category][l.itemId]) || {};
@@ -351,18 +375,13 @@ async function dressFromBoard(page, clock) {
   }
   if (rows.length === 0) { log('⏭️ Every piece was skipped, so there is nothing to wear. Staying in the default outfit.'); return null; }
 
-  const mine = await readLook(page);
+  if (!mine) mine = await readLook(page);   // CHANGED (A): reuse the quick check's read
   if (!mine.appearance) { log('⚠️ Could not read this account\'s own makeup. Staying in the default outfit.'); return null; }
   const myEntries = appearanceEntries(mine.appearance);
 
   // ---- makeup: decide whether main's makeup can be copied (every item already available, nothing bought)
   let copyMakeup = false;
   let makeupNote;
-  const wanted = Array.isArray(rec.appearance) ? rec.appearance.map(d => {
-    const e = { type: Number(d.type), num: Number(d.num), color: Number(d.color) };
-    if (d.size !== undefined && d.size !== null) e.size = Number(d.size);
-    return e;
-  }) : [];
   const makeupAlreadyOn = wanted.length > 0 && keysOf(wanted) === keysOf(myEntries);
   if (wanted.length === 0) {
     log('💄 The record has no makeup. Keeping this account\'s own makeup.');
@@ -408,10 +427,10 @@ async function dressFromBoard(page, clock) {
     }
   }
 
-  // ---- 3) read everything back and confirm (CHANGED: compares against what was actually chosen)
+  // ---- 3) read everything back and confirm (compares against what was actually chosen)
   const after = await readLook(page);
-  const want = rows.map(w => `${w.itemId}:${w.colour}`).sort().join(',');
-  const got = after.worn.map(w => `${w.itemId}:${w.colour}`).sort().join(',');
+  const want = piecesKey(rows);
+  const got = piecesKey(after.worn);
   if (want !== got) {
     log(`⚠️ Look saved, but what is worn now differs from what was chosen. Wanted ${want}, got ${got}.`);
     return null;
@@ -438,10 +457,10 @@ module.exports = async function runOutfitFollower(page) {
     log(`🕒 Server time: ${pad(Math.floor(clock.seconds / 3600))}:${pad(Math.floor((clock.seconds % 3600) / 60))}`);
     let summary;
     if (clock.seconds >= EVENING_FROM_HOUR * 3600) {
-      log('🌆 Evening phase (after noon, before midnight): looking for a look to copy.');
+      log(`🌆 Copy phase (from ${pad(EVENING_FROM_HOUR)}:00 server time): looking for a look to copy.`);
       summary = await dressFromBoard(page, clock);
     } else {
-      log('🌅 Morning phase (after midnight, before noon): reverting to the default outfit.');
+      log(`🌅 Default phase (before ${pad(EVENING_FROM_HOUR)}:00 server time): reverting to the default outfit.`);
       summary = await revertToDefault(page);
     }
     finish(summary);

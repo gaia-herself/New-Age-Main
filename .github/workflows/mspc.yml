@@ -23,7 +23,7 @@ jobs:
   run-mspc:
     runs-on: ubuntu-22.04
     # runs-on: ubuntu-latest (optional)
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: ⬇️ Checkout repository
