@@ -1,862 +1,422 @@
+// ================================================================
+// 🔥 BURN ENERGY (Fashion Arena + Beauty Pageant), requests first
+// ================================================================
+//
+// ARENA
+//   Opens duels.php once. Up to 3 rounds of: check energy, then single duels.
+//   (Extra rounds catch free energy from a level up.) "Spend all" is never used.
+//
+// PAGEANT
+//   Opens beauty_pageant.php once. Reads blue energy and tickets by fetch.
+//   Spends tickets above TICKET_RESERVE (even with under 2 blue energy),
+//   then judges one duel (random winner) and repeats while blue energy is 2+.
+//   Tickets earned by the LAST judging are left for a later call.
+//
+// SAFETY
+//   One request at a time, 60 s limit each. Duels, tickets and winner choices
+//   are never retried. The script stops if diamonds ever go down.
+// ================================================================
+
 module.exports = async function runBurnEnergy(page) {
-// ==============================================================
-// 🎟️ TICKET SPENDING
-// ==============================================================
-//
-// This function checks how many Beauty Pageant tickets we have.
-//
-// The script wants to KEEP 10 tickets in storage.
-//
-// Anything ABOVE 10 is spent by sending the game's own
-// "competeInDuel" internal request.
-//
-// IMPORTANT:
-// This entire function is kept unchanged from your original code.
-// ==============================================================
 
-async function spendExcessTickets() {
-  try {
+  const BASE = 'https://v3.g.ladypopular.com';
+  const ARENA_PATH = '/duels.php';
+  const PAGEANT_PATH = '/beauty_pageant.php';
+  const ARENA_AJAX = '/ajax/arena.php';
+  const PAGEANT_AJAX = '/ajax/beauty_pageant.php';
 
-    console.log("🎟️ Checking ticket count...");
+  const ARENA_ROUNDS = 3;          // check-and-spend rounds
+  const JUDGE_TRIES = 5;           // bad duel replies before a judging is skipped
+  const MAX_SKIPS_IN_ROW = 3;      // skipped judgings before the pageant stops
+  const MAX_JUDGINGS = 100;        // safety net only
 
-    // Ticket count is read from the Beauty Pageant page.
-    await page.goto(
-      'https://v3.g.ladypopular.com/beauty_pageant.php',
-      {
-        waitUntil: 'domcontentloaded',
-        timeout: 60000
-      }
-    );
+  const reserveRaw = Number(process.env.TICKET_RESERVE ?? 90);
+  const TICKET_RESERVE = Number.isFinite(reserveRaw) ? reserveRaw : 90;
 
-    // ----------------------------------------------------------
-    // Read the current number of tickets.
-    // ----------------------------------------------------------
-
-    const getTicketCount = async () => {
-      const ticketText = await page.innerText('.bp-pass-amount');
-      return parseInt(ticketText.trim());
-    };
-
-    const tickets = await getTicketCount();
-
-    console.log(`🎟️ You have ${tickets} tickets.`);
-
-    // ----------------------------------------------------------
-    // Read the ticket reserve from the environment.
-    // Normal workflow will provide 90.
-    // Special 2–3 AM workflow will provide 0.
-    // If nothing is provided, safely default to 90.
-    // ----------------------------------------------------------
-
-    const ticketReserve =
-      Number(process.env.TICKET_RESERVE ?? 90);
-
-    const ticketsToUse =
-      tickets - ticketReserve;
-
-    // If we have 10 or fewer tickets, there is nothing to spend.
-    if (ticketsToUse <= 0) {
-      console.log("🚫 No excess tickets to spend.");
-      return;
-    }
-
-    console.log(
-      `🎯 Sending ${ticketsToUse} competeInDuel requests...`
-    );
-
-    // ----------------------------------------------------------
-    // Spend every ticket above the 10-ticket reserve.
-    // ----------------------------------------------------------
-
-    for (let i = 1; i <= ticketsToUse; i++) {
-
-      try {
-
-        // --------------------------------------------------------
-        // Instead of clicking the button, send the game's own
-        // internal request directly.
-        // --------------------------------------------------------
-
-        await page.evaluate(async () => {
-
-          await fetch('/ajax/beauty_pageant.php', {
-            method: 'POST',
-            headers: {
-              'Content-Type':
-                'application/x-www-form-urlencoded'
-            },
-            credentials: 'same-origin',
-            body: new URLSearchParams({
-              action: 'competeInDuel'
-            })
-          });
-
-        });
-
-        // Small delay between ticket requests.
-        await page.waitForTimeout(10);
-
-      } catch (err) {
-
-        // If one individual ticket request fails,
-        // log the error and continue with the next one.
-        console.log(
-          `⚠️ Ticket request ${i} failed: ${err.message}`
-        );
-
-      }
-    }
-
-    console.log("✅ Excess ticket spending finished.");
-
-  } catch (err) {
-
-    // If the entire ticket section fails, it should NOT stop
-    // the rest of Burn Energy.
-    console.log(
-      `⚠️ Ticket spending skipped: ${err.message}`
-    );
-
-  }
-}
+  let diamonds = null;             // last known diamond count
 
 
-// ==============================================================
-// 💅 BEAUTY PAGEANT
-// ==============================================================
-//
-// IMPORTANT CHANGE:
-//
-// The ticket spending function is called BEFORE EVERY
-// INDIVIDUAL BEAUTY PAGEANT JUDGING CYCLE.
-//
-// The sequence will therefore be:
-//
-// 🎟️ Spend tickets
-// 👑 Judge 1
-//
-// 🎟️ Spend tickets
-// 👑 Judge 2
-//
-// 🎟️ Spend tickets
-// 👑 Judge 3
-//
-// etc.
-//
-// The winner selection inside each judging cycle now uses
-// the preferred-lady list provided by you.
-// ==============================================================
-
-async function runBeautyPageant() {
-
-  // ------------------------------------------------------------
-  // Calculate how many judging cycles can be performed from
-  // the current amount of blue Beauty Pageant energy.
-  //
-  // Every judging cycle uses 2 blue energy.
-  // ------------------------------------------------------------
-
-  async function getJudgeCycles() {
-
-    const energySelector =
-      '#header > div.wrapper > div > div.player-panel-middle > div.player-panel-energy > a.player-energy.player-bp-energy > span.player-energy-value';
-
-    const blueEnergyText =
-      await page.innerText(energySelector);
-
-    const blueEnergy =
-      parseInt(blueEnergyText.trim());
-
-    // 2 blue energy = 1 judging cycle.
-    const judgeCycles =
-      Math.floor(blueEnergy / 2);
-
-    return {
-      blueEnergy,
-      judgeCycles
-    };
-  }
-
-
-  // ==========================================================
-  // 👑 PERFORM ONE BEAUTY PAGEANT JUDGING CYCLE
-  // ==========================================================
-  //
-  // This function performs ONE:
-  //
-  // judgeDuel
-  //      ↓
-  // chooseWinner
-  //
-  // cycle.
-  //
-  // The only change here is how the winner is selected.
+  // ==============================================================
+  // 🔧 HELPERS
   // ==============================================================
 
-  async function performJudgeCycle() {
+  const num = v => {
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(String(v).replace(/,/g, ''));
+    return Number.isFinite(n) ? n : null;
+  };
 
-    const timeoutMs = 10000;
-    const pollInterval = 500;
-    const startTime = Date.now();
-
-    // Keep trying to obtain valid duel information for up to
-    // 10 seconds.
-    while (Date.now() - startTime < timeoutMs) {
-
-      // --------------------------------------------------------
-      // Ask the game for a Beauty Pageant duel.
-      // --------------------------------------------------------
-
-      const duelRes = await page.evaluate(async () => {
-
-        const res = await fetch(
-          '/ajax/beauty_pageant.php',
-          {
-            method: 'POST',
-            body: new URLSearchParams({
-              action: 'judgeDuel'
-            }),
-            credentials: 'same-origin'
-          }
-        );
-
-        return await res.json();
-
-      });
-
-
-      // --------------------------------------------------------
-      // Extract the two ladies from the HTML returned by the game.
-      // --------------------------------------------------------
-
-      const matchRegex =
-        /<a id="ladyIdContainer-(\d+)-([^"]+)"/g;
-
-      const matches =
-        [...duelRes.html.matchAll(matchRegex)];
-
-
-      // We only continue when:
-      //
-      // 1. A duel ID was returned.
-      // 2. Exactly two ladies were found.
-      //
-
-      if (
-        duelRes.duel_id &&
-        matches.length === 2
-      ) {
-
-        // ------------------------------------------------------
-        // Get information for Lady #1.
-        // ------------------------------------------------------
-
-        const id1 = matches[0][1];
-        const gameId1 = matches[0][2];
-
-        // ------------------------------------------------------
-        // Get information for Lady #2.
-        // ------------------------------------------------------
-
-        const id2 = matches[1][1];
-        const gameId2 = matches[1][2];
-
-
-        // ------------------------------------------------------
-        // Preferred ladies
-        // ------------------------------------------------------
-        //
-        // A lady is considered a match ONLY when BOTH:
-        //
-        //   lady ID
-        //   corresponding game ID
-        //
-        // match one of the pairs below.
-        //
-        // "int" is intentionally treated as the literal string
-        // "int", as provided.
-        // ------------------------------------------------------
-
-        const preferredLadies = new Set([
-          '5770038|int',
-          '8523231|int',
-          '8523270|int',
-          '8523871|int',
-          '8523849|int',
-          '8524213|int',
-          '8524649|int',
-          '8546619|int',
-          '8547010|int',
-          '8547617|int',
-          '8547627|int',
-          '8725053|int',
-          '8725189|int',
-          '8728257|int',
-          '8728376|int',
-          '8730372|int',
-          '8731108|int',
-          '8733740|int',
-          '8735184|int',
-          '8735348|int',
-          '8737577|int',
-          '8737785|int',
-          '8738056|int',
-          '8738263|int',
-          '8738389|int',
-          '8738838|int',
-          '8738960|int',
-          '8739109|int',
-          '8739246|int',
-          '8739352|int'
-        ]);
-
-
-        // ------------------------------------------------------
-        // Check whether each of the two ladies is in the list.
-        //
-        // The match requires the ID + game ID combination.
-        // ------------------------------------------------------
-
-        const lady1IsPreferred =
-          preferredLadies.has(`${id1}|${gameId1}`);
-
-        const lady2IsPreferred =
-          preferredLadies.has(`${id2}|${gameId2}`);
-
-
-        let winner;
-        let winnerGameId;
-
-
-        // ======================================================
-        // CASE 1
-        // ======================================================
-        //
-        // Only Lady #1 is in the preferred list.
-        //
-        // → Lady #1 automatically wins.
-        // ======================================================
-
-        if (
-          lady1IsPreferred &&
-          !lady2IsPreferred
-        ) {
-
-          winner = id1;
-          winnerGameId = gameId1;
-
-          console.log(
-            `🎯 Preferred lady found: ${id1} (${gameId1})`
-          );
-
-        }
-
-
-        // ======================================================
-        // CASE 1
-        // ======================================================
-        //
-        // Only Lady #2 is in the preferred list.
-        //
-        // → Lady #2 automatically wins.
-        // ======================================================
-
-        else if (
-          lady2IsPreferred &&
-          !lady1IsPreferred
-        ) {
-
-          winner = id2;
-          winnerGameId = gameId2;
-
-          console.log(
-            `🎯 Preferred lady found: ${id2} (${gameId2})`
-          );
-
-        }
-
-
-        // ======================================================
-        // CASE 2
-        // CASE 3
-        // ======================================================
-        //
-        // If BOTH ladies are preferred:
-        // → randomly choose one.
-        //
-        // If NEITHER lady is preferred:
-        // → randomly choose one.
-        //
-        // So both situations use the same random selection.
-        // ======================================================
-
-        else {
-
-          const pickFirst =
-            Math.random() < 0.5;
-
-          winner =
-            pickFirst ? id1 : id2;
-
-          winnerGameId =
-            pickFirst ? gameId1 : gameId2;
-
-          if (
-            lady1IsPreferred &&
-            lady2IsPreferred
-          ) {
-
-            console.log(
-              `🎲 Both ladies are preferred. Randomly selected ${winner} (${winnerGameId}).`
-            );
-
-          } else {
-
-            console.log(
-              `🎲 Neither lady is preferred. Randomly selected ${winner} (${winnerGameId}).`
-            );
-
-          }
-        }
-
-
-        // ------------------------------------------------------
-        // Tell the game which lady was selected.
-        // ------------------------------------------------------
-
-        await page.evaluate(
-          async ({
-            duelId,
-            winnerId,
-            winnerGameId
-          }) => {
-
-            const res = await fetch(
-              '/ajax/beauty_pageant.php',
-              {
-                method: 'POST',
-                body: new URLSearchParams({
-                  action: 'chooseWinner',
-                  duel_id: duelId,
-                  winner_id: winnerId,
-                  winner_game_id: winnerGameId
-                }),
-                credentials: 'same-origin'
-              }
-            );
-
-            return await res.json();
-
-          },
-          {
-            duelId: duelRes.duel_id,
-            winnerId: winner,
-            winnerGameId
-          }
-        );
-
-
-        // One judging cycle is complete.
-        console.log(
-          `👑 Judged duel ${duelRes.duel_id} ✔️`
-        );
-
-        return;
-      }
-
-
-      // If valid duel information wasn't received yet,
-      // wait 500 ms and try again.
-      await page.waitForTimeout(pollInterval);
+  function checkDiamonds(value) {
+    const now = num(value);
+    if (now === null) return;
+    if (diamonds !== null && now < diamonds) {
+      const err = new Error(`DIAMONDS WENT DOWN (${diamonds} -> ${now}). Stopping.`);
+      err.fatal = true;
+      throw err;
     }
-
-
-    // If valid duel information could not be obtained within
-    // 10 seconds, skip this judging cycle.
-    console.log(
-      '❌ Timeout: Could not get valid duel data in 10s. Skipping.'
-    );
+    diamonds = now;
   }
 
-
-  console.log(
-    "🔷 Starting Beauty Pageant energy burn..."
-  );
-
-
-  try {
-
-    // ----------------------------------------------------------
-    // Keep checking Beauty Pageant energy until there is no
-    // complete judging cycle left.
-    // ----------------------------------------------------------
-
-    while (true) {
-
-      // Open the Beauty Pageant page.
-      await page.goto(
-        'https://v3.g.ladypopular.com/beauty_pageant.php',
-        {
-          waitUntil: 'domcontentloaded',
-          timeout: 60000
+  // one request from inside the page, with a 60 s limit
+  async function request(method, path, body) {
+    return await page.evaluate(async ({ method, path, body }) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
+      try {
+        const headers = {};
+        if (body) {
+          headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+          headers['X-Requested-With'] = 'XMLHttpRequest';
         }
-      );
-
-      // Give the page time to fully update its displayed energy.
-      await page.waitForTimeout(5000);
-
-
-      // Read blue energy and calculate available judge cycles.
-      const {
-        blueEnergy,
-        judgeCycles
-      } = await getJudgeCycles();
-
-
-      console.log(
-        `🔷 You have ${blueEnergy} blue energy. Judge cycles: ${judgeCycles}`
-      );
-
-
-      // If there isn't enough energy for even one cycle,
-      // Beauty Pageant judging is finished.
-      if (judgeCycles < 1) {
-
-        console.log(
-          "✅ No judge cycles left. Skipping Beauty Pageant judging."
-        );
-
-        break;
+        const res = await fetch(path, {
+          method,
+          headers,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: ctrl.signal,
+          body: body ? new URLSearchParams(body).toString() : undefined
+        });
+        return { http: res.status, text: await res.text() };
+      } finally {
+        clearTimeout(timer);
       }
+    }, { method, path, body: body || null });
+  }
 
+  async function post(path, body) {
+    const r = await request('POST', path, body);
+    try {
+      return JSON.parse(r.text);
+    } catch (e) {
+      throw new Error(`${path} (${body.action}) did not return data (HTTP ${r.http})`);
+    }
+  }
 
-      // --------------------------------------------------------
-      // 🎟️ TICKETS → 👑 JUDGE → 🎟️ TICKETS → 👑 JUDGE
-      // --------------------------------------------------------
-
-      for (
-        let i = 0;
-        i < judgeCycles;
-        i++
-      ) {
-
-        try {
-
-          // ====================================================
-          // 🎟️ SPEND EXCESS TICKETS FIRST
-          // ====================================================
-          //
-          // The upcoming judging cycle should award 2 tickets.
-          //
-          // So we first make room in the ticket storage.
-          // ====================================================
-
-          await spendExcessTickets();
-
-
-          // ====================================================
-          // 👑 NOW PERFORM EXACTLY ONE JUDGING CYCLE
-          // ====================================================
-
-          await performJudgeCycle();
-
-
-          // Keep the original 3-second delay after judging.
-          await page.waitForTimeout(3000);
-
-        } catch (err) {
-
-          // If one judging cycle fails, log it and continue
-          // with the next cycle.
-          console.log(
-            `⚠️ Judge cycle ${i + 1} failed: ${err.message}`
-          );
-
+  // the player data object inside a page's HTML: setLadyStats({...})
+  function ladyStatsFrom(html) {
+    const marker = html.indexOf('setLadyStats(');
+    if (marker === -1) return null;
+    const start = html.indexOf('{', marker);
+    if (start === -1) return null;
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < html.length; i++) {
+      const c = html[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) {
+          try { return JSON.parse(html.slice(start, i + 1)); } catch (e) { return null; }
         }
       }
     }
-
-  } catch (err) {
-
-    // Beauty Pageant failure must not prevent the rest of
-    // Burn Energy from continuing.
-    console.log(
-      `⚠️ Beauty Pageant section failed: ${err.message}`
-    );
-
+    return null;
   }
-}
+
+  // fresh values by fetching the page's HTML (no reload)
+  async function readState(path) {
+    const r = await request('GET', path);
+    if (r.http !== 200) throw new Error(`${path} returned HTTP ${r.http}`);
+    const html = r.text;
+    const j = ladyStatsFrom(html);
+    const find = re => (html.match(re) || [])[1];
+
+    const state = {
+      arena: num(j?.energy_arena?.lady_energy ?? find(/"energy_arena":\s*\{[^}]*?"lady_energy":\s*"?(\d+)/)),
+      blue: num(j?.energy_pageant?.lady_energy ?? find(/"energy_pageant":\s*\{[^}]*?"lady_energy":\s*"?(\d+)/)),
+      tickets: num(j?.beauty_pageant_pass ?? find(/"beauty_pageant_pass":\s*"?(\d+)/)),
+      level: num(j?.level),
+      diamonds: num(j?.credits)
+    };
+
+    checkDiamonds(state.diamonds);
+    return state;
+  }
+
+  async function openPage(path) {
+    await page.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  }
 
 
-// ==============================================================
-// 🟧 FASHION ARENA
-// ==============================================================
-//
-// This section is unchanged.
-//
-// The ONLY difference in the overall script is that this
-// function is called FIRST in the final execution order.
-// ==============================================================
+  // ==============================================================
+  // 🟧 FASHION ARENA
+  // ==============================================================
 
-async function runFashionArena() {
+  async function runFashionArena() {
 
-  let arenaEnergy = 1;
-  let arenaErrors = 0;
+    console.log('🟧 Opening Fashion Arena...');
+    await openPage(ARENA_PATH);
 
-
-  while (arenaEnergy > 0) {
+    let duels = 0, wins = 0, level = null;
 
     try {
 
-      console.log(
-        "🟧 Navigating to BP..."
-      );
+      for (let round = 1; round <= ARENA_ROUNDS; round++) {
 
+        const state = await readState(ARENA_PATH);
 
-      await page.goto(
-        'https://v3.g.ladypopular.com/beauty_pageant.php',
-        {
-          timeout: 60000
-        }
-      );
+        if (state.arena === null) throw new Error('could not read the arena energy');
+        if (level === null) level = state.level;
 
+        console.log(`🔋 Arena check ${round}: ${state.arena} energy`);
 
-      // --------------------------------------------------------
-      // Original 3 page refreshes.
-      // --------------------------------------------------------
+        if (state.arena < 1) break;
 
-      for (let i = 1; i <= 3; i++) {
+        for (let i = 1; i <= state.arena; i++) {
 
-        console.log(
-          `🔄 Refreshing Fashion Arena page (${i}/3)...`
-        );
+          const res = await post(ARENA_AJAX, { action: 'challenge' });
 
-        await page.reload({
-          timeout: 30000
-        });
+          if (!res || res.status !== 1) {
+            throw new Error(`duel refused (status ${res?.status}${res?.message ? ', ' + res.message : ''})`);
+          }
 
-        await page.waitForLoadState(
-          'domcontentloaded'
-        );
-      }
+          duels++;
+          const won = Number(res.original?.won_duels_cnt) > 0;
+          if (won) wins++;
 
+          checkDiamonds(res.lady_stats?.credits);
 
-      // --------------------------------------------------------
-      // Read Fashion Arena energy.
-      // --------------------------------------------------------
+          const left = num(res.lady_stats?.energy_arena?.lady_energy);
+          console.log(`⚔️ Duel ${duels}: ${won ? 'won' : 'lost'} | energy left: ${left === null ? '?' : left}`);
 
-      const energyText =
-        await page.innerText(
-          '#header > div.wrapper > div > div.player-panel-middle > div.player-panel-energy > a.player-energy.player-arena-energy > span.player-energy-value > span'
-        );
+          const newLevel = num(res.lady_stats?.level);
+          if (newLevel !== null) {
+            if (level !== null && newLevel > level) console.log(`🆙 Level up: ${level} -> ${newLevel}`);
+            level = newLevel;
+          }
 
-
-      arenaEnergy =
-        parseInt(energyText.trim());
-
-
-      // If there is no Arena energy, stop.
-      if (
-        arenaEnergy <= 0 ||
-        isNaN(arenaEnergy)
-      ) {
-
-        console.log(
-          "✅ No energy left. Skipping Fashion Arena."
-        );
-
-        break;
-      }
-
-
-      console.log(
-        `🔋 You have ${arenaEnergy} energy. Starting duels...`
-      );
-
-
-      // --------------------------------------------------------
-      // Send one challenge request for each Arena energy.
-      // --------------------------------------------------------
-
-      for (
-        let i = 0;
-        i < arenaEnergy;
-        i++
-      ) {
-
-        try {
-
-          await page.evaluate(() => {
-
-            return fetch(
-              'https://v3.g.ladypopular.com/ajax/arena.php',
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type':
-                    'application/x-www-form-urlencoded',
-                  'X-Requested-With':
-                    'XMLHttpRequest'
-                },
-                body: new URLSearchParams({
-                  action: 'challenge'
-                })
-              }
-            );
-
-          });
-
-
-          console.log(
-            `⚔️ Duel ${i + 1}`
-          );
-
-          // Original 100 ms delay.
-          await page.waitForTimeout(100);
-
-        } catch (e) {
-
-          console.log(
-            `⚠️ Duel ${i + 1} failed: ${e.message}`
-          );
-
-          throw e;
+          if (left === 0) break;
         }
       }
 
+    } finally {
+      console.log(`🟧 Arena done: ${duels} duel(s), ${wins} won.`);
+    }
 
-      // --------------------------------------------------------
-      // Reload and check Arena energy again.
-      // --------------------------------------------------------
-
-      await page.reload({
-        timeout: 30000
-      });
-
-      await page.waitForLoadState(
-        'domcontentloaded'
-      );
+  }
 
 
-      const energyAfter =
-        await page.innerText(
-          '#header > div.wrapper > div > div.player-panel-middle > div.player-panel-energy > a.player-energy.player-arena-energy > span.player-energy-value > span'
-        );
+  // ==============================================================
+  // 🔷 BEAUTY PAGEANT
+  // ==============================================================
 
+  // spends tickets above the reserve, one at a time; false = stop spending in this call
+  async function spendTickets(state) {
 
-      arenaEnergy =
-        parseInt(energyAfter.trim());
+    const excess = state.tickets - TICKET_RESERVE;
 
+    console.log(`🎟️ You have ${state.tickets} tickets (reserve ${TICKET_RESERVE}).`);
 
-      // If Arena energy remains, repeat the Arena process.
-      if (arenaEnergy > 0) {
+    if (excess <= 0) {
+      console.log('🚫 No excess tickets to spend.');
+      return true;
+    }
 
-        console.log(
-          `🔁 Still ${arenaEnergy} energy left. Repeating duels.`
-        );
+    console.log(`🎯 Sending ${excess} competeInDuel requests...`);
 
-      } else {
+    let spent = 0;
+    let ok = true;
 
-        console.log(
-          "✅ Finished all duels in Fashion Arena."
-        );
+    try {
 
-        break;
+      while (state.tickets > TICKET_RESERVE) {
+
+        const res = await post(PAGEANT_AJAX, { action: 'competeInDuel' });
+        const left = num(res?.beauty_pageant_pass);
+
+        if (!res || res.status !== 1 || left !== state.tickets - 1) {
+          console.log(
+            `⚠️ Ticket request not confirmed (status ${res?.status}, tickets ${state.tickets} -> ${left}` +
+            `${res?.message ? ', ' + res.message : ''}). Stopping ticket spending.`
+          );
+          if (left !== null) state.tickets = left;
+          ok = false;
+          break;
+        }
+
+        state.tickets = left;
+        spent++;
       }
-
-
-      // Successful cycle resets consecutive errors.
-      arenaErrors = 0;
-
 
     } catch (err) {
+      console.log(`⚠️ Ticket request failed: ${err.message}. Stopping ticket spending.`);
+      ok = false;
+    }
 
-      arenaErrors++;
+    console.log(`✅ Spent ${spent} ticket(s). Tickets left: ${state.tickets}`);
+    return ok;
 
+  }
 
-      console.log(
-        `⚠️ Fashion Arena error ${arenaErrors}/3: ${err.message}`
-      );
+  // asks for a duel; a bad reply is asked again right away, up to JUDGE_TRIES
+  async function getDuel() {
 
-
-      // Give up after 3 consecutive errors.
-      if (arenaErrors >= 3) {
-
-        console.log(
-          "⛔ Fashion Arena failed 3 times. Moving on."
-        );
-
-        break;
-      }
-
-
-      console.log(
-        "🔁 Refreshing page to retry Fashion Arena..."
-      );
-
+    for (let attempt = 1; attempt <= JUDGE_TRIES; attempt++) {
 
       try {
 
-        await page.reload({
-          timeout: 60000
-        });
+        const res = await post(PAGEANT_AJAX, { action: 'judgeDuel' });
+        const ladies = [...String(res?.html || '').matchAll(/<a id="ladyIdContainer-(\d+)-([^"]+)"/g)];
 
-        await page.waitForTimeout(5000);
+        if (res?.duel_id && ladies.length === 2) {
+          return {
+            duelId: res.duel_id,
+            ladies: ladies.map(m => ({ id: m[1], gameId: m[2] }))
+          };
+        }
 
-      } catch (reloadError) {
+        console.log(`⚠️ Bad duel reply ${attempt}/${JUDGE_TRIES} (status ${res?.status}${res?.message ? ', ' + res.message : ''})`);
 
-        console.log(
-          `⚠️ Retry refresh failed: ${reloadError.message}`
-        );
-
+      } catch (err) {
+        console.log(`⚠️ Duel request ${attempt}/${JUDGE_TRIES} failed: ${err.message}`);
       }
     }
+
+    return null;
+
   }
-}
+
+  // one judging; returns true only when the game confirms our winner
+  async function judgeOnce(state) {
+
+    const duel = await getDuel();
+
+    if (!duel) {
+      console.log('❌ No valid duel data. Skipping this judging.');
+      return false;
+    }
+
+    const winner = duel.ladies[Math.random() < 0.5 ? 0 : 1];
+
+    console.log(`🎲 Randomly selected ${winner.id} (${winner.gameId}).`);
+
+    const res = await post(PAGEANT_AJAX, {
+      action: 'chooseWinner',
+      duel_id: duel.duelId,
+      winner_id: winner.id,
+      winner_game_id: winner.gameId
+    });
+
+    checkDiamonds(res?.lady_stats?.credits);
+
+    const confirmed =
+      String(res?.duel?.duel_id) === String(duel.duelId) &&
+      String(res?.duel?.winner_lady_id) === String(winner.id);
+
+    const blue = num(res?.lady_stats?.energy_pageant?.lady_energy);
+    const tickets = num(res?.lady_stats?.beauty_pageant_pass);
+
+    if (!confirmed || blue === null || tickets === null) {
+      console.log(`⚠️ Winner not confirmed (status ${res?.status}${res?.message ? ', ' + res.message : ''}).`);
+      return false;
+    }
+
+    state.blue = blue;
+    state.tickets = tickets;
+
+    console.log(`👑 Judged duel ${duel.duelId} ✔️ | blue energy ${blue} | tickets ${tickets}`);
+    return true;
+
+  }
+
+  async function runBeautyPageant() {
+
+    console.log('🔷 Starting Beauty Pageant energy burn...');
+    await openPage(PAGEANT_PATH);
+
+    async function freshState() {
+      const s = await readState(PAGEANT_PATH);
+      if (s.blue === null || s.tickets === null) throw new Error('could not read blue energy / tickets');
+      return s;
+    }
+
+    let state = await freshState();
+    let ticketsOk = true;
+    let judged = 0, skipsInRow = 0, attempts = 0;
+    let uncheckedSpend = false;     // tickets spent since the last diamond check
+
+    console.log(`🔷 You have ${state.blue} blue energy. Judge cycles: ${Math.floor(state.blue / 2)}`);
+
+    while (attempts < MAX_JUDGINGS) {
+
+      // 1) tickets first, to make room
+      if (ticketsOk) {
+        const before = state.tickets;
+        ticketsOk = await spendTickets(state);
+        if (state.tickets < before) uncheckedSpend = true;
+      }
+
+      // 2) enough blue energy?
+      if (state.blue < 2) break;
+
+      // 3) judge once
+      attempts++;
+      let ok = false;
+
+      try {
+        ok = await judgeOnce(state);
+      } catch (err) {
+        if (err.fatal) throw err;
+        console.log(`⚠️ Judging failed: ${err.message}`);
+      }
+
+      if (ok) {
+        judged++;
+        skipsInRow = 0;
+        uncheckedSpend = false;
+        if (state.blue < 2) break;      // the tickets from this judging are left
+        continue;
+      }
+
+      skipsInRow++;
+
+      if (skipsInRow >= MAX_SKIPS_IN_ROW) {
+        console.log(`⛔ ${MAX_SKIPS_IN_ROW} judgings skipped in a row. Stopping the pageant.`);
+        break;
+      }
+
+      state = await freshState();       // see what really happened
+      if (state.blue < 2) break;
+    }
+
+    // ticket replies carry no diamond count, so check once if needed
+    if (uncheckedSpend) await readState(PAGEANT_PATH);
+
+    console.log(`🔷 Pageant done: ${judged} judging(s) | blue energy ${state.blue} | tickets ${state.tickets}`);
+
+  }
 
 
-// ==============================================================
-// 🔄 FINAL EXECUTION ORDER
-// ==============================================================
-//
-// NEW ORDER:
-//
-// 1. Fashion Arena
-// 2. Beauty Pageant
-//
-// And inside Beauty Pageant:
-//
-// Tickets → Judge
-// Tickets → Judge
-// Tickets → Judge
-// etc.
-//
-// Winner selection during each Judge cycle:
-//
-// 1. If exactly one lady is in the preferred list → choose her.
-// 2. If both ladies are in the preferred list → random.
-// 3. If neither lady is in the preferred list → random.
-// ==============================================================
+  // ==============================================================
+  // 🔄 RUN: arena first, then pageant
+  // ==============================================================
 
+  const failed = [];
 
-// 1️⃣ FIRST: BURN ALL FASHION ARENA ENERGY
-await runFashionArena();
+  for (const [name, fn] of [['Arena', runFashionArena], ['Pageant', runBeautyPageant]]) {
 
+    const t0 = Date.now();
 
-// 2️⃣ SECOND: BURN BEAUTY PAGEANT ENERGY
-//
-// Ticket spending is automatically performed before
-// every individual judging cycle inside this function.
+    try {
+      await fn();
+    } catch (err) {
+      if (err.fatal) throw err;
+      failed.push(name);
+      console.log(`❌ ${name} failed: ${err.message}`);
+    }
 
-await runBeautyPageant();
+    console.log(`⏱️ ${name}: ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
+  }
 
-// ==============================================================
-// 🏁 FINISHED
-// ==============================================================
+  console.log('🏁 Burn Energy finished.');
 
-console.log(
-  "🏁 Burn Energy finished."
-);
+  if (failed.length) throw new Error(`failed part(s): ${failed.join(', ')}`);
 
 };

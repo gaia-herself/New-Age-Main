@@ -250,10 +250,13 @@ module.exports = async function runBattlePassChests(page) {
   }
 
   // ==============================================================
-  // STEP 1: open a game page
+  // STEP 1: make sure a game page is open
+  // CHANGED: loads guild.php only if we are not already on the game site
   // ==============================================================
 
-  await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  if (!page.url().startsWith(`${BASE}/`)) {                                                   // CHANGED
+    await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  }                                                                                           // CHANGED
 
   // ==============================================================
   // STEP 2: current season
