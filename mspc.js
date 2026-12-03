@@ -95,7 +95,7 @@ const scripts = [
   { name: 'Teleport Activation', fn: runTeleport, alwaysRun: true },
   { name: 'Teleport Live', fn: runTeleportLive, alwaysRun: true },
   { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
-  { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: true },
+  { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: false },
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
   { name: 'Outfit Buyer', fn: runOutfitBuyer, alwaysRun: true },
   { name: 'Furniture Script', fn: runFurnitureScript, alwaysRun: true },
