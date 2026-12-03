@@ -7,6 +7,7 @@
 // 3) if there is no blocks flashback and the flashback slot is empty:
 //    activate the FIRST free blocks flashback of the game's list, then play it
 //    (another flashback type in the slot -> nothing is activated)
+//    NEW: step 3 only happens when the switch ACTIVATE_FLASHBACKS is true
 //
 // Playing: needs 1 life to enter (lives are NEVER bought). Enters the first unlocked,
 // unfinished zone, plays it, and leaves it (free) when clicks are used up and an item
@@ -20,7 +21,7 @@
 // item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
-// CHANGED: Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
+// Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
 // A 5-pack is bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
 // Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
 //
@@ -34,13 +35,21 @@
 
 module.exports = async function runBlocksEvent(page) {
 
+  // ==============================================================
+  // 🔘 NEW: SWITCH FOR ACTIVATING NEW BLOCKS FLASHBACKS
+  //    true  = activate a free blocks flashback when the slot is empty
+  //    false = never activate one
+  //    Live events and an already active blocks flashback are played either way.
+  // ==============================================================
+  const ACTIVATE_FLASHBACKS = false;   // NEW
+
   const T0 = Date.now();
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
   const EMERALD_FLOOR = 100;        // a bomb pack is only bought if emeralds after paying stay at or above this
-  const MAX_BOMB_CAP = 4;           // CHANGED (was 5): hard maximum of certain bombs per item
+  const MAX_BOMB_CAP = 4;           // hard maximum of certain bombs per item
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
   const SEARCH_BUDGET_MS = 25000;   // safety cap of thinking time per search
@@ -619,7 +628,7 @@ module.exports = async function runBlocksEvent(page) {
   async function playZone(eventId, z0, pack, ownedRewards) {
 
     let st = z0;
-    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10));   // CHANGED (was Math.floor(ownedRewards / 10) + 1): 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4
+    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10));   // 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4
     const recZ = records.get(eventId);   // the record of this event (may be undefined, always checked)
 
     const stats = await getStats();
@@ -965,7 +974,12 @@ module.exports = async function runBlocksEvent(page) {
       await playEvent(b.id, b.title);
     }
 
-    if (fbEvents.length === 0) {
+    if (fbEvents.length === 0 && !ACTIVATE_FLASHBACKS) {   // NEW: switch is off
+
+      console.log(DIVIDER);
+      console.log('⏸️ Blocks flashback activation is switched OFF. Nothing is activated.');   // NEW
+
+    } else if (fbEvents.length === 0) {   // CHANGED (was: if (fbEvents.length === 0))
 
       console.log(DIVIDER);
       const h = await readHeader();
