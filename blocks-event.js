@@ -21,12 +21,15 @@
 // item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
-// Allowed bombs per item depend on rewards owned in the event: 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4 (max 4).
+// Allowed bombs per item are set in BOMB_TABLE and MAX_BOMB_CAP (settings below).
 // PACKS: bombs are bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
 //   More than NEAR_END_ITEMS (1) item left in the event: the pack that is cheapest per bomb (5-pack),
 //   or the cheapest way to cover the missing bombs if that pack cannot be afforded.
 //   Exactly 1 item left: always the cheapest way to cover the missing bombs.
-// Never used: hammer, colour bomb, extra clicks, lives. Diamonds must never drop.
+// Colour bomb: only on the VERY LAST item of the event, only if the account already owns one,
+//   only when the finish is 100% certain (alone, after clicks, or with normal bombs).
+//   Never bought. It does not count toward the normal bomb limit.
+// Never used: hammer, extra clicks, lives. Diamonds must never drop.
 //
 // Board size is read from every zone's map (any rows x columns), and colours are learned on the
 // fly (the six known ones first, new names get the next free number, up to MAXCOL colours).
@@ -46,14 +49,29 @@ module.exports = async function runBlocksEvent(page) {
   // ==============================================================
   const ACTIVATE_FLASHBACKS = false;
 
+  // ==============================================================
+  // 💣 BOMB SETTINGS (edit these)                                    // NEW
+  //    Each row: "once the event has at least fromOwned rewards owned,
+  //    allow this many certain bombs per item".
+  //    Keep the rows in rising order. You can add or remove rows.
+  //    MAX_BOMB_CAP is the hard limit: no row can go above it.
+  // ==============================================================
+  const BOMB_TABLE = [                                                // NEW
+    { fromOwned: 0,  bombs: 0 },   // 0 to 9 owned
+    { fromOwned: 10, bombs: 1 },   // 10 to 19 owned
+    { fromOwned: 20, bombs: 2 },   // 20 to 29 owned
+    { fromOwned: 30, bombs: 3 },   // 30 to 39 owned
+    { fromOwned: 40, bombs: 4 }    // 40 and more
+  ];
+  const MAX_BOMB_CAP = 4;          // hard maximum of normal bombs per item   // CHANGED (moved up here)
+
   const T0 = Date.now();
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
   const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
 
   const EMERALD_FLOOR = 100;        // bombs are only bought if emeralds after paying stay at or above this
-  const NEAR_END_ITEMS = 1;         // CHANGED: only when exactly 1 item is left in the event = buy only what is missing
-  const MAX_BOMB_CAP = 4;           // hard maximum of certain bombs per item
+  const NEAR_END_ITEMS = 1;         // only when exactly 1 item is left in the event = buy only what is missing
   const BEAM_W = 150;               // sequences kept at every depth of the search
   const CAND_K = 14;                // best candidate clicks expanded from every sequence (plus 3 low-disturbance ones)
   const SEARCH_BUDGET_MS = 25000;   // safety cap of thinking time per search
@@ -78,6 +96,13 @@ module.exports = async function runBlocksEvent(page) {
   const needTxt = n => NAMES.map((nm, i) => n[i] > 0 ? n[i] + ' ' + nm : '').filter(Boolean).join(' + ') || 'nothing';
   // GitHub hides square brackets in logs, so swap them for round ones
   const safeText = obj => JSON.stringify(obj).replace(/\[/g, '(').replace(/\]/g, ')');
+
+  // NEW: normal bombs allowed per item for this many rewards owned
+  function bombCapFor(owned) {
+    let allowed = 0;
+    for (const row of BOMB_TABLE) if (owned >= row.fromOwned) allowed = row.bombs;
+    return Math.max(0, Math.min(MAX_BOMB_CAP, allowed));
+  }
 
   // colour number for a colour name, learned on the fly
   function colourIndex(name) {
@@ -313,6 +338,13 @@ module.exports = async function runBlocksEvent(page) {
     return out;
   };
 
+  // NEW: every cell of one colour (what the colour bomb removes)
+  const colourCells = (board, k) => {
+    const out = [];
+    for (let i = 0; i < N; i++) if (board[i] === k) out.push(i);
+    return out;
+  };
+
   // the click that removes the most blocks (so the most new cells drop from above); ties go to the group nearest the top
   function biggestGroupClick(board) {
     const gs = findGroups(board);
@@ -371,14 +403,55 @@ module.exports = async function runBlocksEvent(page) {
     return null;
   }
 
+  // ---- NEW: CERTAIN FINISH WITH THE COLOUR BOMB ----
+  // Looks for the fewest normal bombs (0 to maxLen) that, together with ONE colour bomb, cover everything
+  // the item still needs, using only blocks already on the board. Two orders are checked:
+  //   bombs first, colour bomb last   (the colour bomb takes that colour wherever it has fallen)
+  //   colour bomb first, bombs after  (the fall after the colour bomb is exactly known)
+  function findColourPlan(board, need, maxLen, budget) {
+    const have = new Array(MAXCOL).fill(0);
+    for (let i = 0; i < N; i++) if (board[i] !== E) have[board[i]]++;
+    const colours = [];
+    for (let k = 0; k < MAXCOL; k++) if (need[k] > 0 && have[k] >= need[k]) colours.push(k);
+    if (!colours.length) return null;
+
+    for (let L = 0; L <= maxLen; L++) {
+      for (const k of colours) {
+        const rest = Int16Array.from(need);
+        rest[k] = 0;
+        if (sum(rest) === 0) return { colour: k, spots: [], colourFirst: false };
+        if (L === 0 || sum(rest) > 9 * L) continue;
+
+        // bombs first, colour bomb last
+        const a = findChain(board, rest, L, budget);
+        if (a) {
+          let b = board;
+          const rem = Int16Array.from(need);
+          for (const sp of a) {
+            const cells = bombCells(sp.r, sp.c);
+            for (const j of cells) { const v = b[j]; if (v !== E && rem[v] > 0) rem[v]--; }
+            b = applyClick(b, cells);
+          }
+          if (colourCells(b, k).length >= rem[k]) return { colour: k, spots: a, colourFirst: false };
+        }
+
+        // colour bomb first, bombs after
+        const after = applyClick(board, colourCells(board, k));
+        const c = findChain(after, rest, L, budget);
+        if (c) return { colour: k, spots: c, colourFirst: true };
+      }
+    }
+    return null;
+  }
+
 
   // ==============================================================
   // 🔎 THE SEARCH (known blocks only, no randomness)
   // ==============================================================
   // items: open items {id, idx, need, total}. aimIdx: the item we try to finish.
-  // Returns the best sequence found: finish by plain clicks, else a certain bomb finish, else most guaranteed progress.
+  // Returns the best sequence found: finish by plain clicks, else a certain booster finish, else most guaranteed progress.
 
-  async function planSearch(board, items, aimIdx, left, maxL, W, K) {
+  async function planSearch(board, items, aimIdx, left, maxL, W, K, colourOn) {   // CHANGED
 
     const totals = items.map(it => Math.max(1, it.total));
 
@@ -392,7 +465,7 @@ module.exports = async function runBlocksEvent(page) {
         if (rem === 0) doneOthers++; else pOthers += 1 - rem / totals[i];
       }
       const pAim = 1 - aimRem / totals[aimIdx];
-      let val, chain = null;
+      let val, chain = null, colour = null;                                          // CHANGED
       if (aimRem === 0) {
         val = 10000 + 40 * (left - node.depth) + 1500 * doneOthers + 300 * pOthers;
       } else {
@@ -400,6 +473,12 @@ module.exports = async function runBlocksEvent(page) {
         if (maxL >= 1 && aimRem <= 9 * maxL) {
           chain = findChain(node.board, aimNeed, maxL, node.depth === 0 ? 300000 : 4000);
           if (chain) val = 8000 - 700 * chain.length - 10 * node.depth + 30 * pAim + 10 * (pOthers + doneOthers);
+        }
+        // NEW: the colour bomb wins only if it needs fewer normal bombs than a normal-bomb chain
+        if (colourOn) {
+          const limit = chain ? chain.length - 1 : maxL;
+          const cp = findColourPlan(node.board, aimNeed, limit, node.depth === 0 ? 100000 : 2000);
+          if (cp) { colour = cp; chain = null; val = 8000 - 700 * cp.spots.length - 10 * node.depth; }
         }
       }
       // collectable blocks: a small bonus so that useful set-ups survive the pruning (never used for the final choice)
@@ -410,13 +489,13 @@ module.exports = async function runBlocksEvent(page) {
         pot += 14 * Math.min(aimNeed[c], coll[c]);
         for (let i = 0; i < items.length; i++) if (i !== aimIdx) pot += 4 * Math.min(node.needs[i][c], coll[c]);
       }
-      return { val, chain, pot, pAim, aimRem };
+      return { val, chain, colour, pot, pAim, aimRem };                              // CHANGED
     }
 
     const root = { board, needs: items.map(it => Int16Array.from(it.need)), depth: 0, first: null };
     root.groups = findGroups(board);
     const e0 = evalNode(root, root.groups);
-    root.val = e0.val; root.chain = e0.chain; root.rank = e0.val + e0.pot; root.pAim = e0.pAim; root.aimRem = e0.aimRem;
+    root.val = e0.val; root.chain = e0.chain; root.colour = e0.colour; root.rank = e0.val + e0.pot; root.pAim = e0.pAim; root.aimRem = e0.aimRem;   // CHANGED
 
     let best = root, fallback = null, explored = 1;
     let beam = [root];
@@ -452,7 +531,7 @@ module.exports = async function runBlocksEvent(page) {
           };
           child.groups = findGroups(nb);
           const ev = evalNode(child, child.groups);
-          child.val = ev.val; child.chain = ev.chain; child.rank = ev.val + ev.pot; child.pAim = ev.pAim; child.aimRem = ev.aimRem;
+          child.val = ev.val; child.chain = ev.chain; child.colour = ev.colour; child.rank = ev.val + ev.pot; child.pAim = ev.pAim; child.aimRem = ev.aimRem;   // CHANGED
           children.set(key, child);
         }
       }
@@ -502,7 +581,9 @@ module.exports = async function runBlocksEvent(page) {
     });
     return {
       id: z.id, board, left: Number(z.available_clicks), completed: z.is_completed === true,
-      bombs: z.lady_boosters ? Number(z.lady_boosters.bomb) : 0, rewards
+      bombs: z.lady_boosters ? Number(z.lady_boosters.bomb) : 0,
+      colorBombs: z.lady_boosters ? Number(z.lady_boosters.color_bomb) || 0 : 0,       // NEW
+      rewards
     };
   }
 
@@ -605,11 +686,12 @@ module.exports = async function runBlocksEvent(page) {
 
 
   // ==============================================================
-  // 📨 SEND ONE MOVE (click or bomb) with recovery after an unusable reply
+  // 📨 SEND ONE MOVE (click, bomb or colour bomb) with recovery after an unusable reply
   // ==============================================================
 
   async function sendMove(eventId, st, opt, curEm, curCr) {
-    const vars = { eventId, zoneId: Number(st.id), positionX: opt.r, positionY: opt.c, booster: opt.type === 'bomb' ? 'bomb' : '' };
+    const booster = opt.type === 'bomb' ? 'bomb' : opt.type === 'color' ? 'color_bomb' : '';          // CHANGED
+    const vars = { eventId, zoneId: Number(st.id), positionX: opt.r, positionY: opt.c, booster };     // CHANGED
     const url = `https://v3.g.ladypopular.com/events/blocks.php?event_id=${eventId}`;
     const maxAttempts = opt.type === 'click' ? 2 : 1;
     let nst = null, em = curEm, cr = curCr, closed = false, recovered = false;
@@ -638,8 +720,11 @@ module.exports = async function runBlocksEvent(page) {
 
       if (!chk.zone) { closed = true; break; }   // the zone is gone: the game closed it
 
-      const unchanged = chk.zone.left === st.left && chk.zone.bombs === st.bombs && sameBoard(chk.zone.board, st.board);
-      const applied = opt.type === 'bomb' ? chk.zone.bombs === st.bombs - 1 : chk.zone.left === st.left - 1;
+      const unchanged = chk.zone.left === st.left && chk.zone.bombs === st.bombs &&
+                        chk.zone.colorBombs === st.colorBombs && sameBoard(chk.zone.board, st.board);   // CHANGED
+      const applied = opt.type === 'bomb' ? chk.zone.bombs === st.bombs - 1
+                    : opt.type === 'color' ? chk.zone.colorBombs === st.colorBombs - 1                  // NEW
+                    : chk.zone.left === st.left - 1;
 
       if (applied) {
         nst = chk.zone;
@@ -652,7 +737,7 @@ module.exports = async function runBlocksEvent(page) {
         console.log('   ↩️ The click did not go through (nothing changed). A click is free, so it is sent once more.');
         continue;
       }
-      throw new Error((unchanged ? 'The move did not go through and a bomb is never resent. ' : 'The state changed in a way I did not expect after an unusable reply. ') + reason);
+      throw new Error((unchanged ? 'The move did not go through and a booster is never resent. ' : 'The state changed in a way I did not expect after an unusable reply. ') + reason);
     }
     return { nst, em, cr, closed, recovered };
   }
@@ -666,7 +751,7 @@ module.exports = async function runBlocksEvent(page) {
   async function playZone(eventId, z0, packs, ownedRewards, totalRewards) {                       // PACKS
 
     let st = z0;
-    const cap = Math.min(MAX_BOMB_CAP, Math.floor(ownedRewards / 10));   // 0-9 -> 0, 10-19 -> 1, 20-29 -> 2, 30-39 -> 3, 40+ -> 4
+    const cap = bombCapFor(ownedRewards);                                                         // CHANGED
     const recZ = records.get(eventId);   // the record of this event (may be undefined, always checked)
 
     const stats = await getStats();
@@ -679,15 +764,54 @@ module.exports = async function runBlocksEvent(page) {
     const itemsLeft = () => totalRewards > 0 ? totalRewards - ownedRewards - collectedHere : Infinity;   // PACKS
 
     console.log(
-      `🧩 Zone ${st.id} | board ${R}x${C} | clicks ${st.left} | bombs ${st.bombs} | emeralds ${emeralds} | diamonds ${credits} | ` +
+      `🧩 Zone ${st.id} | board ${R}x${C} | clicks ${st.left} | bombs ${st.bombs} | colour bombs ${st.colorBombs} | emeralds ${emeralds} | diamonds ${credits} | ` +   // CHANGED
       `rewards owned ${ownedRewards} -> up to ${cap} certain bomb(s) per item | items left in event ${totalRewards > 0 ? itemsLeft() : '?'}`   // PACKS
     );
     st.rewards.forEach(rw => console.log(`   Item ${rw.idx + 1}: ${rw.done ? 'already done' : 'needs ' + needTxt(rw.need)}`));
 
     const used = {};
     let aimId = null, locked = null, move = 0, bombsFired = 0, wasted = 0;
+    let colourFired = 0;                                                                          // NEW
+    let queue = [];                                                                               // NEW: remaining steps of a started colour bomb finish
 
-    const finishLog = why => console.log(`🏁 Zone ${st.id}: ${why} | bombs fired ${bombsFired} | clicks that counted for nothing ${wasted} | emeralds spent ${emSpent}`);   // PACKS
+    const finishLog = why => console.log(`🏁 Zone ${st.id}: ${why} | bombs fired ${bombsFired} | colour bombs used ${colourFired} | clicks that counted for nothing ${wasted} | emeralds spent ${emSpent}`);   // CHANGED
+
+    // NEW (same purchase code as before, now in one place): make sure we hold `wanted` normal bombs
+    async function ensureBombs(wanted) {
+      if (st.bombs >= wanted) return;
+      const missing = wanted - st.bombs;
+      const buy = purchaseFor(packs, missing, itemsLeft(), emeralds);
+      if (!buy) throw new Error('Internal check: bombs are needed but buying them is not allowed.');
+      console.log(
+        `🛒 Certain chain of ${wanted}, holding ${st.bombs}, missing ${missing} | items left in event ${totalRewards > 0 ? itemsLeft() : '?'} | ` +
+        `buying ${buy.list.map(p => p.amount).join(' + ')} bomb(s) for ${buy.cost} emeralds (have ${emeralds}, floor ${EMERALD_FLOOR}).`
+      );
+      for (const p of buy.list) {   // one purchase at a time, never retried
+        const bres = await runGraphQL({ operationName: 'BuyBoosterPack', query: BUY_QUERY, variables: { eventId, booster: 'bomb', packId: p.id } });
+        const bd = gqlCheck(bres, 'Buy bombs');
+        const bm = bd && bd.blocks && bd.blocks.BuyBoosterPackMutation;
+        if (!bm || bm.status !== 1) throw new Error('Unexpected reply to the bomb purchase: ' + safeText(bres).slice(0, 300));
+        const okBuy = Number(bm.lady_boosters.bomb) === st.bombs + p.amount &&
+                      Number(bm.lady_stats.emeralds) === emeralds - p.price &&
+                      Number(bm.lady_stats.credits) === credits;
+        if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
+        emeralds = Number(bm.lady_stats.emeralds);
+        st.bombs = Number(bm.lady_boosters.bomb);
+        emSpent += p.price;
+        if (recZ) { recZ.packs++; recZ.emeralds += p.price; }   // the purchase matched, so it is recorded
+        console.log(`✅ Bought ${p.amount} for ${p.price}. Emeralds ${emeralds}, bombs ${st.bombs}.`);
+      }
+    }
+
+    // NEW: turn one step of a colour bomb finish into a move on the current real board
+    function boosterStep(step, item) {
+      if (step.type === 'bomb') return { type: 'bomb', cells: bombCells(step.r, step.c), r: step.r, c: step.c };
+      const cells = colourCells(st.board, step.colour);
+      if (!cells.length || (step.last && cells.length < item.need[step.colour])) {
+        throw new Error('Internal check: the colour bomb step is no longer certain. Stopping before using it.');
+      }
+      return { type: 'color', cells, r: (cells[0] / C) | 0, c: cells[0] % C };
+    }
 
     for (;;) {
 
@@ -698,131 +822,139 @@ module.exports = async function runBlocksEvent(page) {
 
       if (locked !== null && !open.some(r => r.id === locked)) locked = null;
 
-      const slow = Date.now() - T0 > SOFT_DEADLINE_MS;
-      const W = slow ? 40 : BEAM_W;
-      // PACKS: longest chain allowed = what we hold, plus what we can afford to buy
-      const lenFor = id => {
-        for (let L = Math.max(0, cap - (used[id] || 0)); L > 0; L--) {
-          if (purchaseFor(packs, L - st.bombs, itemsLeft(), emeralds)) return L;
-        }
-        return 0;
-      };
+      let t = null, opt = null, why = '';                                                         // CHANGED
 
-      const items = open.map(r => ({ id: r.id, idx: r.idx, need: Int16Array.from(r.need), total: Math.max(1, sum(r.need)) }));
+      if (queue.length) {                                                                         // NEW
 
-      // ---- search once per candidate aim (only the locked item when a bomb was already spent on it)
-      const results = [];
-      for (let i = 0; i < items.length; i++) {
-        if (locked !== null && items[i].id !== locked) continue;
-        const res = await planSearch(st.board, items, i, st.left, lenFor(items[i].id), W, CAND_K);
-        results.push({ i, res });
-      }
-      if (results.length === 0) { finishLog('no item left to aim at'); return 'exhausted'; }
-
-      // the "last clicks" situation: few clicks left and NO open item has a known finish
-      // (neither by plain clicks nor by a certain bomb chain). Only then does the rule apply.
-      const lastStretch = st.left >= 1 && st.left <= LAST_CLICKS &&
-        results.every(x => x.res.best.aimRem > 0 && !x.res.best.chain);
-
-      let chosen = results.slice().sort((a, b) => b.res.best.val - a.res.best.val)[0];
-      const cur = aimId !== null ? results.find(x => items[x.i].id === aimId) : null;
-      if (cur && locked === null && chosen !== cur && chosen.res.best.val <= cur.res.best.val + SWITCH_MARGIN) chosen = cur;
-      // in the last clicks stay on the item closest to done (fewest blocks still needed), never a bigger one
-      if (lastStretch) {
-        chosen = results.slice().sort((a, b) => (sum(items[a.i].need) - sum(items[b.i].need)) || (b.res.best.val - a.res.best.val))[0];
-      }
-      if (aimId !== items[chosen.i].id) {
-        console.log(`🎯 Aim: item ${items[chosen.i].idx + 1} (${needTxt(items[chosen.i].need)}). Searched values: ` +
-          results.map(x => `item ${items[x.i].idx + 1}: ${Math.round(x.res.best.val)}`).join(', '));
-      }
-      aimId = items[chosen.i].id;
-
-      const t = open.find(r => r.id === aimId);
-      const best = chosen.res.best;
-      const usedT = used[t.id] || 0;
-
-      let opt = null, why = '';
-
-      if (best.depth === 0 && best.chain) {
-
-        // ---- a certain bomb chain, and nothing found by clicks is better: fire the first bomb now
-        const plan = best.chain;
-        const sp = plan[0];
-        opt = { type: 'bomb', cells: bombCells(sp.r, sp.c), r: sp.r, c: sp.c };
-        why = `CERTAIN: ${plan.length} bomb(s), top to bottom, cover everything item ${t.idx + 1} still needs (${needTxt(t.need)}); ` +
-              `no click-only finish exists on the known blocks, and waiting would not shorten the chain.`;
-
-        if (st.bombs < plan.length) {                                                             // PACKS (whole block)
-          const missing = plan.length - st.bombs;
-          const buy = purchaseFor(packs, missing, itemsLeft(), emeralds);
-          if (!buy) throw new Error('Internal check: bombs are needed but buying them is not allowed.');
-          console.log(
-            `🛒 Certain chain of ${plan.length}, holding ${st.bombs}, missing ${missing} | items left in event ${totalRewards > 0 ? itemsLeft() : '?'} | ` +
-            `buying ${buy.list.map(p => p.amount).join(' + ')} bomb(s) for ${buy.cost} emeralds (have ${emeralds}, floor ${EMERALD_FLOOR}).`
-          );
-          for (const p of buy.list) {   // one purchase at a time, never retried
-            const bres = await runGraphQL({ operationName: 'BuyBoosterPack', query: BUY_QUERY, variables: { eventId, booster: 'bomb', packId: p.id } });
-            const bd = gqlCheck(bres, 'Buy bombs');
-            const bm = bd && bd.blocks && bd.blocks.BuyBoosterPackMutation;
-            if (!bm || bm.status !== 1) throw new Error('Unexpected reply to the bomb purchase: ' + safeText(bres).slice(0, 300));
-            const okBuy = Number(bm.lady_boosters.bomb) === st.bombs + p.amount &&
-                          Number(bm.lady_stats.emeralds) === emeralds - p.price &&
-                          Number(bm.lady_stats.credits) === credits;
-            if (!okBuy) throw new Error(`The purchase did not match (bombs ${bm.lady_boosters.bomb}, emeralds ${bm.lady_stats.emeralds}, diamonds ${bm.lady_stats.credits}). Stopping.`);
-            emeralds = Number(bm.lady_stats.emeralds);
-            st.bombs = Number(bm.lady_boosters.bomb);
-            emSpent += p.price;
-            if (recZ) { recZ.packs++; recZ.emeralds += p.price; }   // the purchase matched, so it is recorded
-            console.log(`✅ Bought ${p.amount} for ${p.price}. Emeralds ${emeralds}, bombs ${st.bombs}.`);
-          }
-        }
+        // a colour bomb finish was already started: carry out its next step exactly as planned
+        t = open.find(r => r.id === aimId) || open[0];
+        opt = boosterStep(queue.shift(), t);
+        why = `CERTAIN: next step of the finish already started for item ${t.idx + 1} (${needTxt(t.need)} left).`;
 
       } else {
 
-        let first = best.depth > 0 ? best.first : null;
-        let note = '';
-
-        if (lastStretch) {
-          // last clicks, nothing guaranteed for any item. Stay on the item closest to done.
-          const blocksLeft = sum(t.need);
-          if (best.depth > 0 && best.pAim > 0) {
-            // the known blocks give some guaranteed progress on this item: keep the search's own first click
-            note = `Last clicks: nothing is guaranteed on the known blocks, so staying on item ${t.idx + 1}, the one closest to done (${blocksLeft} blocks left); this click makes the most guaranteed progress on it.`;
-          } else {
-            // no guaranteed progress at all: click the biggest group so the most new cells drop, then re-plan
-            first = biggestGroupClick(st.board);
-            note = `Last clicks: nothing is guaranteed on the known blocks, so staying on item ${t.idx + 1}, the one closest to done (${blocksLeft} blocks left); clicking the biggest group so the most new cells drop, then re-planning.`;
+        const slow = Date.now() - T0 > SOFT_DEADLINE_MS;
+        const W = slow ? 40 : BEAM_W;
+        // PACKS: longest chain allowed = what we hold, plus what we can afford to buy
+        const lenFor = id => {
+          for (let L = Math.max(0, cap - (used[id] || 0)); L > 0; L--) {
+            if (purchaseFor(packs, L - st.bombs, itemsLeft(), emeralds)) return L;
           }
-        } else if (best.depth > 0 && best.aimRem === 0) {
-          note = `The known blocks alone finish item ${t.idx + 1} in ${best.depth} click(s).`;
-        } else if (best.depth > 0 && best.chain) {
-          note = `No click-only finish on the known blocks; after ${best.depth} click(s) a certain ${best.chain.length}-bomb finish is available.`;
-        } else if (best.depth > 0) {
-          note = `No finish on the known blocks; best guaranteed progress reaches ${Math.round(best.pAim * 100)}% of item ${t.idx + 1}.`;
+          return 0;
+        };
+        // NEW: the colour bomb is only considered for the very last item of the whole event
+        const colourOn = st.colorBombs >= 1 && itemsLeft() === 1 && open.length === 1;
+
+        const items = open.map(r => ({ id: r.id, idx: r.idx, need: Int16Array.from(r.need), total: Math.max(1, sum(r.need)) }));
+
+        // ---- search once per candidate aim (only the locked item when a bomb was already spent on it)
+        const results = [];
+        for (let i = 0; i < items.length; i++) {
+          if (locked !== null && items[i].id !== locked) continue;
+          const res = await planSearch(st.board, items, i, st.left, lenFor(items[i].id), W, CAND_K, colourOn);   // CHANGED
+          results.push({ i, res });
+        }
+        if (results.length === 0) { finishLog('no item left to aim at'); return 'exhausted'; }
+
+        // the "last clicks" situation: few clicks left and NO open item has a known finish
+        // (neither by plain clicks nor by a certain booster finish). Only then does the rule apply.
+        const lastStretch = st.left >= 1 && st.left <= LAST_CLICKS &&
+          results.every(x => x.res.best.aimRem > 0 && !x.res.best.chain && !x.res.best.colour);   // CHANGED
+
+        let chosen = results.slice().sort((a, b) => b.res.best.val - a.res.best.val)[0];
+        const cur = aimId !== null ? results.find(x => items[x.i].id === aimId) : null;
+        if (cur && locked === null && chosen !== cur && chosen.res.best.val <= cur.res.best.val + SWITCH_MARGIN) chosen = cur;
+        // in the last clicks stay on the item closest to done (fewest blocks still needed), never a bigger one
+        if (lastStretch) {
+          chosen = results.slice().sort((a, b) => (sum(items[a.i].need) - sum(items[b.i].need)) || (b.res.best.val - a.res.best.val))[0];
+        }
+        if (aimId !== items[chosen.i].id) {
+          console.log(`🎯 Aim: item ${items[chosen.i].idx + 1} (${needTxt(items[chosen.i].need)}). Searched values: ` +
+            results.map(x => `item ${items[x.i].idx + 1}: ${Math.round(x.res.best.val)}`).join(', '));
+        }
+        aimId = items[chosen.i].id;
+
+        t = open.find(r => r.id === aimId);
+        const best = chosen.res.best;
+
+        if (best.depth === 0 && best.colour) {                                                    // NEW (whole branch)
+
+          // ---- a certain finish with the colour bomb is available right now
+          const plan = best.colour;
+          const bombSteps = plan.spots.map(s => ({ type: 'bomb', r: s.r, c: s.c }));
+          const colourStep = { type: 'color', colour: plan.colour, last: !plan.colourFirst };
+          queue = plan.colourFirst ? [colourStep, ...bombSteps] : [...bombSteps, colourStep];
+          console.log(
+            `🌈 Last item of the event: certain finish with the colour bomb on ${NAMES[plan.colour]}` +
+            (plan.spots.length ? ` plus ${plan.spots.length} normal bomb(s), colour bomb ${plan.colourFirst ? 'first' : 'last'}.` : ' alone.')
+          );
+          await ensureBombs(plan.spots.length);   // buy everything needed BEFORE the first booster is fired
+          opt = boosterStep(queue.shift(), t);
+          why = `CERTAIN: covers everything item ${t.idx + 1} still needs (${needTxt(t.need)}); no click-only finish exists on the known blocks.`;
+
+        } else if (best.depth === 0 && best.chain) {
+
+          // ---- a certain bomb chain, and nothing found by clicks is better: fire the first bomb now
+          const plan = best.chain;
+          const sp = plan[0];
+          opt = { type: 'bomb', cells: bombCells(sp.r, sp.c), r: sp.r, c: sp.c };
+          why = `CERTAIN: ${plan.length} bomb(s), top to bottom, cover everything item ${t.idx + 1} still needs (${needTxt(t.need)}); ` +
+                `no click-only finish exists on the known blocks, and waiting would not shorten the chain.`;
+          await ensureBombs(plan.length);                                                         // CHANGED
+
         } else {
-          first = chosen.res.fallback;
-          note = 'Nothing is guaranteed on the known blocks; playing the best-placed click and re-planning once the new blocks land.';
-        }
 
-        if (!first) {
-          finishLog(st.left <= 0 ? 'no clicks left and no certain bomb' : 'no groups left to click');
-          return 'exhausted';
-        }
-        if (st.left <= 0) { finishLog('no clicks left and no certain bomb'); return 'exhausted'; }
+          let first = best.depth > 0 ? best.first : null;
+          let note = '';
 
-        opt = { type: 'click', cells: first.cells, r: first.r, c: first.c };
-        const needed = open.some(r => r.need[first.color] > 0);
-        if (!needed) wasted++;
-        why = (needed
-          ? `clears ${first.size} ${NAMES[first.color]}`
-          : `setup click on ${first.size} ${NAMES[first.color]}, none count`) +
-          `. ${note} (${chosen.res.explored} sequences searched)`;
+          if (lastStretch) {
+            // last clicks, nothing guaranteed for any item. Stay on the item closest to done.
+            const blocksLeft = sum(t.need);
+            if (best.depth > 0 && best.pAim > 0) {
+              // the known blocks give some guaranteed progress on this item: keep the search's own first click
+              note = `Last clicks: nothing is guaranteed on the known blocks, so staying on item ${t.idx + 1}, the one closest to done (${blocksLeft} blocks left); this click makes the most guaranteed progress on it.`;
+            } else {
+              // no guaranteed progress at all: click the biggest group so the most new cells drop, then re-plan
+              first = biggestGroupClick(st.board);
+              note = `Last clicks: nothing is guaranteed on the known blocks, so staying on item ${t.idx + 1}, the one closest to done (${blocksLeft} blocks left); clicking the biggest group so the most new cells drop, then re-planning.`;
+            }
+          } else if (best.depth > 0 && best.aimRem === 0) {
+            note = `The known blocks alone finish item ${t.idx + 1} in ${best.depth} click(s).`;
+          } else if (best.depth > 0 && best.colour) {                                             // NEW
+            note = `No click-only finish on the known blocks; after ${best.depth} click(s) a certain colour bomb finish is available (${best.colour.spots.length} normal bomb(s) with it).`;
+          } else if (best.depth > 0 && best.chain) {
+            note = `No click-only finish on the known blocks; after ${best.depth} click(s) a certain ${best.chain.length}-bomb finish is available.`;
+          } else if (best.depth > 0) {
+            note = `No finish on the known blocks; best guaranteed progress reaches ${Math.round(best.pAim * 100)}% of item ${t.idx + 1}.`;
+          } else {
+            first = chosen.res.fallback;
+            note = 'Nothing is guaranteed on the known blocks; playing the best-placed click and re-planning once the new blocks land.';
+          }
+
+          if (!first) {
+            finishLog(st.left <= 0 ? 'no clicks left and no certain finish' : 'no groups left to click');
+            return 'exhausted';
+          }
+          if (st.left <= 0) { finishLog('no clicks left and no certain finish'); return 'exhausted'; }
+
+          opt = { type: 'click', cells: first.cells, r: first.r, c: first.c };
+          const needed = open.some(r => r.need[first.color] > 0);
+          if (!needed) wasted++;
+          why = (needed
+            ? `clears ${first.size} ${NAMES[first.color]}`
+            : `setup click on ${first.size} ${NAMES[first.color]}, none count`) +
+            `. ${note} (${chosen.res.explored} sequences searched)`;
+        }
       }
 
+      const usedT = used[t.id] || 0;                                                              // CHANGED
+
       move++;
+      const icon = opt.type === 'bomb' ? '💣' : opt.type === 'color' ? '🌈' : '🖱️';                 // CHANGED
+      const label = opt.type === 'bomb' ? 'BOMB 3x3 around' : opt.type === 'color' ? 'COLOUR BOMB on' : 'click';   // CHANGED
       console.log(
-        `${opt.type === 'bomb' ? '💣' : '🖱️'} Move ${move} | clicks ${st.left} | bombs ${st.bombs} | item ${t.idx + 1} needs ${needTxt(t.need)}\n` +
-        `   ${opt.type === 'bomb' ? 'BOMB 3x3 around' : 'click'} row ${opt.r + 1}, col ${opt.c + 1}: ${why}`
+        `${icon} Move ${move} | clicks ${st.left} | bombs ${st.bombs} | item ${t.idx + 1} needs ${needTxt(t.need)}\n` +
+        `   ${label} row ${opt.r + 1}, col ${opt.c + 1}: ${why}`
       );
 
       const out = await sendMove(eventId, st, opt, emeralds, credits);
@@ -845,6 +977,7 @@ module.exports = async function runBlocksEvent(page) {
       const dropped = nst.rewards.filter((r, i) => r.done && st.rewards[i] && !st.rewards[i].done).map(r => r.idx + 1);
 
       if (opt.type === 'bomb') { used[t.id] = usedT + 1; locked = t.id; bombsFired++; if (recZ) recZ.bombs++; }   // record the bomb
+      if (opt.type === 'color') { locked = t.id; colourFired++; }                                 // NEW
       if (recZ && dropped.length) recZ.items += dropped.length;   // record the items collected
       collectedHere += dropped.length;                                                            // PACKS
 
@@ -852,7 +985,7 @@ module.exports = async function runBlocksEvent(page) {
       credits = out.cr;
       st = nst;
 
-      console.log(`   → clicks left ${st.left}, bombs ${st.bombs}, emeralds ${emeralds}` + (dropped.length ? ` | 🏆 ITEM ${dropped.join(', ')} COLLECTED` : ''));
+      console.log(`   → clicks left ${st.left}, bombs ${st.bombs}, colour bombs ${st.colorBombs}, emeralds ${emeralds}` + (dropped.length ? ` | 🏆 ITEM ${dropped.join(', ')} COLLECTED` : ''));   // CHANGED
 
       if (st.completed || st.rewards.every(r => r.done)) { finishLog('every item collected'); return 'done'; }
     }
