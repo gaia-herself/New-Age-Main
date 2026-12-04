@@ -59,8 +59,8 @@ module.exports = async function runBlocksEvent(page) {
   const BOMB_TABLE = [                                                // NEW
     { fromOwned: 0,  bombs: 0 },   // 0 to 9 owned
     { fromOwned: 10, bombs: 1 },   // 10 to 19 owned
-    { fromOwned: 20, bombs: 2 },   // 20 to 29 owned
-    { fromOwned: 30, bombs: 3 },   // 30 to 39 owned
+    { fromOwned: 20, bombs: 3 },   // 20 to 29 owned
+    { fromOwned: 30, bombs: 4 },   // 30 to 39 owned
     { fromOwned: 40, bombs: 4 }    // 40 and more
   ];
   const MAX_BOMB_CAP = 4;          // hard maximum of normal bombs per item   // CHANGED (moved up here)
