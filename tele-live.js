@@ -2,9 +2,30 @@
 // 🚀 TELEPORT LIVE EVENT: fully independent script
 // Detect live teleport → Zone detection → Zone activation → Playing
 // (No activation of the event itself: live events are already open.)
+// NEW: optional favourite zones per live event id (LIVE_FAVOURITES below).
 // ================================================================
 
 module.exports = async function runTeleportLive(page) {
+
+  // ==============================================================
+  // ⭐ NEW: FAVOURITE ZONES FOR LIVE EVENTS (optional, edit when you want)
+  // ==============================================================
+  //
+  // Format:  eventId: [zone ids, best first],
+  // Example: 575: [2500, 2498, 2499],
+  //
+  // - Used ONLY when the live event's id matches an entry here.
+  // - No entry for the live event -> the normal final-reward ranking is used.
+  // - Finished zones are skipped. When all listed zones are done, the
+  //   normal final-reward ranking takes over for the remaining zones.
+  // - Old entries do nothing once their event is over (a new live event
+  //   has a new id), so you never have to remove them.
+  // ==============================================================
+
+  const LIVE_FAVOURITES = {
+    // 575: [2500, 2498, 2499],
+  };
+
 
   // ==============================================================
   // 🔑 AUTH TOKEN HELPER
@@ -638,6 +659,9 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     'boyfriend_appearance'
   ];
 
+  // NEW: favourite zones for THIS live event id (empty if you did not enter any)
+  const favOrder = (LIVE_FAVOURITES[eventId] || []).map(Number);
+
   const uncompletedZones = zonesInfo
     .filter(z => z.is_completed === false)
     .map(z => {
@@ -651,7 +675,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
         if (r !== -1 && r < rank) { rank = r; finalType = x.type; }
       }
 
-      return { id: z.id, name: z.name, rank, finalType };
+      // NEW: position in your favourite list for this event (-1 = not a favourite zone)
+      const favIndex = favOrder.indexOf(Number(z.id));
+
+      return { id: z.id, name: z.name, rank, finalType, favIndex };   // CHANGED: favIndex added
     });
 
   console.log(
@@ -666,15 +693,38 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
   // ----------------------------------------------------------------
-  // STEP 4 — Activate the best-ranked uncompleted zone
+  // STEP 4 — Activate the best uncompleted zone
+  //   1) NEW: your favourite zones for this live event, best first
+  //   2) otherwise the best final-reward rank, ties by game order
   // ----------------------------------------------------------------
 
-  const chosenZone = uncompletedZones.reduce(
-    (best, z) => (z.rank < best.rank ? z : best),
-    uncompletedZones[0]
-  );
+  const favZones = uncompletedZones.filter(z => z.favIndex !== -1);   // NEW
 
-  console.log(`📊 [Live Step 4] Chosen zone's final reward type: ${chosenZone.finalType} (rank ${chosenZone.rank + 1})`);
+  let chosenZone;
+
+  if (favZones.length > 0) {   // NEW
+
+    chosenZone = favZones.reduce(
+      (best, z) => (z.favIndex < best.favIndex ? z : best),
+      favZones[0]
+    );
+
+    console.log(
+      `⭐ [Live Step 4] Favourite zone picked (position ${chosenZone.favIndex + 1} in your list for this event, ` +
+      `${favZones.length} favourite zone(s) left).`
+    );
+
+  } else {
+
+    chosenZone = uncompletedZones.reduce(
+      (best, z) => (z.rank < best.rank ? z : best),
+      uncompletedZones[0]
+    );
+
+    console.log(`📊 [Live Step 4] Chosen zone's final reward type: ${chosenZone.finalType} (rank ${chosenZone.rank + 1})`);
+
+  }
+
   console.log(`🎯 [Live Step 4] Activating zone: ${chosenZone.name} (ID ${chosenZone.id})`);
 
   let enterResponse;
