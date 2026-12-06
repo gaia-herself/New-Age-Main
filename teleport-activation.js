@@ -3,6 +3,10 @@
 // Activation (or detection) → Zone Detection → Zone Activation → Playing
 // NEW: a flashback that ends before the next free zone is deactivated,
 //      and the next event is activated in the same run (one extra pass).
+// NEW: only events with at least one uncompleted favourite zone are pushed
+//      forward for activation (zones are read before activating).
+// NEW: zone choice = favourite zones, then Lav (less favourite) zones,
+//      then the final-reward ranking.
 // ================================================================
 
 module.exports = async function runTeleport(page) {
@@ -13,73 +17,132 @@ module.exports = async function runTeleport(page) {
   //
   // PRIORITY_EVENTS : event ids in the order they should be activated.
   //                   The first one the game says can be activated wins.
-  //                   If none can be activated, the normal order is used.
+  //                   CHANGED: an event only counts as a priority event while
+  //                   at least one of its favourite zones is uncompleted.
+  //                   Events whose favourites are all done fall back to the
+  //                   normal order.
   //
   // FAVOURITE_ZONES : for an event id, the zone ids to play first, best
   //                   first. Finished zones are skipped automatically.
-  //                   Works for any event listed here, priority or not.
-  //                   When all favourite zones are done, the normal
+  //
+  // LAV_ZONES       : NEW. Less favourite zones, best first. Played only when
+  //                   no favourite zone is left. After these, the normal
   //                   final-reward ranking (below) takes over.
   // ==============================================================
 
+  // CHANGED: rebuilt from your sheet (event priority column, ascending)
   const PRIORITY_EVENTS = [
-    534, 522, 553, 565, 336, 423, 277, 502, 456, 434, 327, 431, 486, 511, 314,
-    230, 402, 266, 387, 244, 239, 340, 346, 363, 361, 376, 290, 284, 192, 95,
-    173, 463, 474, 497, 353, 222
+    402, 266, 553, 565, 534, 336, 423, 277, 486, 502,
+    387, 95, 239, 290, 431, 434, 327, 522, 376, 456,
+    230, 192, 173, 244, 314, 474, 361, 363, 497, 346,
+    340, 301, 463, 284, 307, 511, 222, 543, 353, 208,
+    397, 296, 155, 415, 164, 258, 319, 216, 201, 185,
+    180
   ];
 
+  // CHANGED: rebuilt from your sheet (natural numbers, in rank order)
   const FAVOURITE_ZONES = {
-    // ---- priority events
-    534: [2218, 2215, 2214, 2216],
-    522: [2145, 2146],
-    553: [2329, 2328],
-    565: [2396, 2397, 2395],
-    336: [146, 145, 144, 148],
-    423: [413, 414, 415, 412, 411],
-    277: [512, 514, 513, 509],
-    502: [2020, 2019, 2018],
-    456: [640, 641, 639, 642],
-    434: [116, 115, 118, 212, 119],
-    327: [474, 476, 479, 478],
-    431: [371, 373, 374],
-    486: [1878, 1877, 1876, 1875],
-    511: [2080, 2078, 2081],
-    314: [491, 489, 488],
-    230: [539, 537],
-    402: [427, 424, 423],
-    266: [521, 516, 519, 522],
-    387: [434, 438, 436],
-    244: [527, 525, 523, 524, 526],
-    239: [531, 534, 535, 533],
-    340: [469, 471],
-    346: [464, 463],
-    363: [448, 447, 446],
-    361: [450, 449],
-    376: [441, 439, 443, 444],
-    290: [743, 740, 739, 741, 745, 742, 744],
-    284: [747, 749],
-    192: [1293, 1290],
-    95:  [1938, 1936, 1937, 1935],
-    173: [1271, 1269],
-    463: [785, 787, 786],
-    474: [1358, 1359, 1360],
-    497: [1998, 2000, 1996],
-    353: [452, 456, 453, 455, 458],
-    222: [612, 613, 611, 609],
+    402: [427, 424, 426, 423, 428],            // Music eras
+    266: [521, 516, 519, 522],                 // Pearls
+    553: [2329, 2328],                         // Joy Ride
+    565: [2396, 2397, 2395],                   // House of Mystique
+    534: [2218, 2215, 2216, 2214, 2217],       // Her Majesty Spring
+    336: [146, 145, 144],                      // Xmas is here
+    423: [413, 414, 415, 412],                 // Enchanted world
+    277: [512, 513],                           // Wedding salon
+    486: [1878, 1877, 1876],                   // Bachelorette party
+    502: [2020, 2018, 2019, 2017],             // Nocturnal Vogue
+    387: [434, 438],                           // Classic Christmas village
+    95:  [1935, 1938, 1936, 1937],             // Summer teleport
+    239: [531, 535, 534, 533],                 // Summer Queens
+    290: [740, 739, 745, 741, 743, 742, 744],  // Monstresses
+    431: [371, 373, 374, 370],                 // Ren faire
+    434: [116, 115, 118, 119, 212, 117],       // Magical creatures
+    327: [474, 476, 479, 480],                 // Extraterrestrial
+    522: [2145, 2146, 2147, 2148],             // Cyber angels
+    376: [441, 439, 444, 443],                 // Candle light
+    456: [641, 640, 639, 642],                 // Deluxe
+    230: [539, 537, 542],                      // Easter (2024)
+    192: [1293],                               // Easter (2019)
+    173: [1271],                               // Wild West
+    244: [527, 523, 525, 524, 526],            // Cats and dogs
+    314: [491, 489, 488],                      // Sweethearts
+    474: [1358, 1360],                         // Fave characters
+    361: [451, 449, 450],                      // Princess of the sea
+    363: [447, 448],                           // Mermaid Kingdom
+    497: [1996, 1998, 2000],                   // Grand spectacle
+    346: [464, 463],                           // Bunny
+    340: [471, 469],                           // Valentine's date
+    301: [506, 507, 505],                      // Kissing booth
+    463: [785, 787, 786],                      // Gentle like breeze
+    284: [747, 749],                           // Smoothie
+    307: [495, 501, 498],                      // Spring Celebration
+    511: [2080, 2078, 2081],                   // Christmas elements
+    222: [612, 613],                           // Valentine's Day
+    543: [2271, 2269, 2270],                   // Cake Fight
+    353: [452, 456],                           // Star magic
+    208: [1304, 1301],                         // Barbie's World
+    397: [433, 429, 431],                      // High School Crush
+    296: [735, 736],                           // Christmas Special
+    155: [1255],                               // St. Valentine's - The Wedding
+    415: [421, 420, 418],                      // Moon gala
+    164: [1266],                               // Boho Forest Adventure
+    258: [755],                                // Winter views
+    319: [484],                                // Getaway
+    216: [1307],                               // Christmas Magic
+    201: [1298],                               // Summer paradise
+    185: [1285],                               // The New Romantics
+    180: [1274]                                // Christmas Ice Skating
+  };
 
-    // ---- not priority events, but with favourite zones when they get picked
-    415: [421, 420, 419],
-    397: [433, 429],
-    201: [1299, 1298, 1297, 1296],
-    319: [484],
-    208: [1301, 1304, 1303],
-    307: [495, 501, 498],
-    155: [1255, 1256, 1254],
-    301: [506, 505],
-    296: [736, 735],
-    164: [1266, 1265],
-    216: [1307, 1309, 1311, 1312],
-    543: [2270, 2269]
+  // NEW: Lav (less favourite) zones from your sheet (decimals, ascending)
+  const LAV_ZONES = {
+    402: [425],
+    266: [518, 517, 520],
+    553: [2327, 2326, 2330],
+    565: [2393, 2394],
+    336: [143, 148, 149, 147],
+    423: [411, 416],
+    277: [514, 510, 509, 511, 515],
+    486: [1875, 1879],
+    502: [2021],
+    387: [436, 437, 435],
+    95:  [1939],
+    239: [532, 530],
+    431: [372, 369],
+    327: [478, 475, 477],
+    376: [442, 440],
+    456: [638, 643],
+    230: [538, 536, 540, 541],
+    192: [1290, 1292, 1291, 1288, 1289, 1294],
+    173: [1269, 1268, 1272, 1270, 1273],
+    244: [528, 529],
+    314: [493, 492, 494, 490],
+    474: [1359, 1356, 1357],
+    363: [446, 445],
+    497: [1997, 1999],
+    346: [465, 466, 460, 462, 461],
+    340: [467, 473, 470, 472, 468],
+    301: [504, 502, 503, 508],
+    463: [783, 784],
+    284: [750, 746, 748, 751, 752],
+    307: [500, 496, 499, 497],
+    511: [2079, 2083, 2082],
+    222: [611, 609, 610, 607, 608],
+    543: [2273, 2272],
+    353: [458, 455, 457, 453, 454, 459],
+    208: [1303, 1305, 1302, 1306],
+    397: [432, 430],
+    296: [738, 737, 734, 732, 733],
+    155: [1256, 1254, 1257, 1258, 1259, 1260],
+    415: [419, 417, 422],
+    164: [1265, 1264, 1263, 1262, 1261, 1267],
+    258: [758, 754, 757, 756, 753],
+    319: [486, 481, 482, 485, 487, 483],
+    216: [1311, 1312, 1310, 1309, 1308],
+    201: [1299, 1300, 1297, 1296, 1295],
+    185: [1283, 1281, 1282, 1284, 1286, 1287],
+    180: [1279, 1277, 1276, 1278, 1275, 1280]
   };
 
   // If activating a priority event is refused, try at most this many before the normal order.
@@ -480,6 +543,52 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     return `${h}h ${m}m`;
+  }
+
+  // NEW: read-only read of one event's zones (works for events that are not active).
+  // Tries once more if the first read fails. Returns the zones list, or null after 2 failed tries.
+  const ZONES_ONLY_QUERY = `query Teleport($eventId: Int!) {
+  teleport {
+    EventInfo(eventId: $eventId) {
+      id
+      zones_info {
+        id
+        is_completed
+      }
+    }
+  }
+}`;
+
+  async function readZonesWithRetry(id) {
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+
+      try {
+
+        const res = await runGraphQL({
+          operationName: 'Teleport',
+          query: ZONES_ONLY_QUERY,
+          variables: { eventId: Number(id) }
+        });
+
+        const zones = res?.data?.teleport?.EventInfo?.zones_info;
+
+        if (!res?.errors && Array.isArray(zones)) {
+          return zones;
+        }
+
+        console.log(`⚠️ Zone read for event ${id} failed (try ${attempt} of 2): ${res?.errors ? JSON.stringify(res.errors).slice(0, 200) : 'zones missing in the reply'}`);
+
+      } catch (error) {
+
+        console.log(`⚠️ Zone read for event ${id} failed (try ${attempt} of 2): ${error.message}`);
+
+      }
+
+    }
+
+    return null;
+
   }
 
 
@@ -1131,6 +1240,72 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     }
 
 
+    // ==============================================================
+    // NEW: ONLY EVENTS WITH AN UNCOMPLETED FAVOURITE ZONE STAY PRIORITY
+    // For each free priority event (best first) the zones are read
+    // (read-only, works for events that are not active). An event whose
+    // favourite zones are all done is dropped to the normal order.
+    // Stops reading once MAX_PRIORITY_ATTEMPTS qualified events are found.
+    // A zone read that fails twice -> nothing is activated this run.
+    // An event with no favourite list stays priority (nothing to check).
+    // ==============================================================
+
+    if (priorityCandidates.length > 0) {
+
+      const qualified = [];
+
+      for (const c of priorityCandidates) {
+
+        if (qualified.length >= MAX_PRIORITY_ATTEMPTS) {
+          break;
+        }
+
+        const favList = (FAVOURITE_ZONES[c.id] || []).map(Number);
+
+        if (favList.length === 0) {
+          qualified.push(c);
+          continue;
+        }
+
+        const zones = await readZonesWithRetry(c.id);
+
+        if (!zones) {
+
+          console.log(
+            `⚠️ Could not read the zones of "${c.title}" (ID ${c.id}) after 2 tries. Activating nothing this run.`
+          );
+
+          return;
+
+        }
+
+        const zoneMap = new Map(zones.map(z => [Number(z.id), z]));
+        const left = favList.filter(zid => zoneMap.has(zid) && zoneMap.get(zid).is_completed === false);
+
+        if (left.length > 0) {
+
+          console.log(
+            `⭐ Priority event ${c.title} (ID ${c.id}): ${left.length} favourite zone(s) left (${left.join(', ')}).`
+          );
+
+          qualified.push(c);
+
+        } else {
+
+          console.log(
+            `⏭️ ${c.title} (ID ${c.id}): all favourite zones done, so it is a normal event now.`
+          );
+
+        }
+
+      }
+
+      priorityCandidates.length = 0;
+      qualified.forEach(c => priorityCandidates.push(c));
+
+    }
+
+
     // --------------------------------------------------------------
     // If there is nothing to activate at all, stop.
     // --------------------------------------------------------------
@@ -1170,6 +1345,16 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
         title: unlockedEvents[0].title,
         why: 'first unlocked event (normal order)'
       });
+
+    }
+
+
+    // NEW: nothing left to try (all priority events were dropped and no normal event is free)
+    if (candidates.length === 0) {
+
+      console.log('🚀 No Teleport event to activate after the favourite-zone check. Skipping.');
+
+      return;
 
     }
 
@@ -1520,6 +1705,9 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // Favourite zones of this event (if any), best first
   const favOrder = (FAVOURITE_ZONES[eventId] || []).map(Number);
 
+  // NEW: Lav (less favourite) zones of this event (if any), best first
+  const lavOrder = (LAV_ZONES[eventId] || []).map(Number);
+
   const uncompletedZones = zonesInfo
     .filter(z => z.is_completed === false)
     .map(z => {
@@ -1537,7 +1725,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       // position in your favourite list for this event (-1 = not a favourite zone)
       const favIndex = favOrder.indexOf(Number(z.id));
 
-      return { id: z.id, name: z.name, rank, finalType, favIndex };
+      // NEW: position in your Lav list for this event (-1 = not a Lav zone)
+      const lavIndex = lavOrder.indexOf(Number(z.id));
+
+      return { id: z.id, name: z.name, rank, finalType, favIndex, lavIndex };
     });
 
   console.log(
@@ -1556,11 +1747,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // ----------------------------------------------------------------
   // STEP 4 — Activate the best uncompleted zone
   //   1) your favourite zones for this event, best first
-  //   2) otherwise the best final-reward rank, ties by game order
-  //   3) otherwise the first zone
+  //   2) NEW: your Lav zones for this event, best first
+  //   3) otherwise the best final-reward rank, ties by game order
+  //   4) otherwise the first zone
   // ----------------------------------------------------------------
 
   const favZones = uncompletedZones.filter(z => z.favIndex !== -1);
+
+  const lavZones = uncompletedZones.filter(z => z.lavIndex !== -1);   // NEW
 
   let chosenZone;
 
@@ -1574,6 +1768,18 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     console.log(
       `⭐ [Step 4] Favourite zone picked (position ${chosenZone.favIndex + 1} in your list for this event, ` +
       `${favZones.length} favourite zone(s) left).`
+    );
+
+  } else if (lavZones.length > 0) {   // NEW
+
+    chosenZone = lavZones.reduce(
+      (best, z) => (z.lavIndex < best.lavIndex ? z : best),
+      lavZones[0]
+    );
+
+    console.log(
+      `🔸 [Step 4] Lav zone picked (position ${chosenZone.lavIndex + 1} in your Lav list for this event, ` +
+      `${lavZones.length} Lav zone(s) left, no favourite zone left).`
     );
 
   } else {
