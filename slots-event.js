@@ -2,11 +2,14 @@
 // 🎰 SLOTS EVENT (live + flashback) - requests only, no clicking on the page
 // ================================================================
 //
-// Config comes from the env variable SLOTS_CONFIG (later sent by the trigger GAS
+// Config comes from the env variable SLOTS_CONFIG (sent by the trigger GAS
 // from your Slots sheet). Format, events already in play order:
 //   [{"id":523,"name":"Cloud dreams","boxes":[1,3]}]
+//   NEW: a row can also carry item targets:
+//   [{"id":575,"name":"","boxes":[1],"itemBoxes":[{"box":2,"items":[31719,31721]}]}]
 // "boxes" are positions in the game's box list for that event
 // (1 = first box the game lists = the cheapest one), in the order you want to finish them.
+// NEW: "itemBoxes" = boxes where only the listed item ids are wanted.
 //
 // Per event id, in order:
 //   - header banner, live             -> play it
@@ -23,7 +26,17 @@
 //      need = X / 10 jokers, biggest pack first, buy the first pack where need >= 80% of its size.
 //      Below 80% of the smallest pack: spin without jokers.
 //   4. Then spend coins on items, box by box in your order, one request at a time.
-//   5. Flashback with every target box done -> deactivate (frees the slot).
+//   5. NEW: when every plain box is done, the ITEM TARGETS are played (see below).
+//   6. Flashback with every target (boxes AND items) done -> deactivate (frees the slot).
+//
+// NEW: ITEM PATH. Only for boxes written in brackets in the sheet, e.g. 2(31719, 31721).
+//   - runs only after every plain box is done
+//   - spin until coins cover the box's item price, buy ONE item, check if a wanted item
+//     arrived, repeat. A wanted item counts as done when owned in any colour.
+//   - stops for a box when all its wanted items are owned, or when tries run out
+//   - jokers: at 0 jokers, take the emeralds-only pack with the best cost per joker of ALL
+//     emeralds-only packs; buy it only if its price is ITEM_PACK_MAX_COST or less
+//     and the emerald floor is kept. Otherwise spin without jokers.
 //
 // Diamond safety: diamonds must never drop (checked in every reply).
 // Any unexpected reply stops the run.
@@ -38,6 +51,7 @@ module.exports = async function runSlotsEvent(page) {
   const COINS_PER_JOKER = 10;     // your average: one joker spin is worth about 10 coins
   const PACK_PERCENT = 0.8;       // 80% rule
   const SAFETY_MAX_SPINS = 300;   // only a safety stop against a runaway loop
+  const ITEM_PACK_MAX_COST = 30;  // NEW: item path buys the best-ratio pack only if it costs this many emeralds or less
 
 
   // ==============================================================
@@ -82,12 +96,30 @@ module.exports = async function runSlotsEvent(page) {
         if (Number.isInteger(z) && z >= 1 && !boxes.includes(z)) boxes.push(z);
       });
 
-      if (!Number.isInteger(id) || id <= 0 || boxes.length === 0) {
+      // NEW: item boxes, [{ box, items: [ids] }]
+      const itemBoxes = [];
+
+      if (Array.isArray(e && e.itemBoxes)) {
+        e.itemBoxes.forEach(ib => {
+          const box = Number(ib && ib.box);
+          const items = [];
+          (Array.isArray(ib && ib.items) ? ib.items : []).forEach(x => {
+            const n = Number(x);
+            if (Number.isInteger(n) && n > 0 && !items.includes(n)) items.push(n);
+          });
+          if (Number.isInteger(box) && box >= 1 && items.length > 0 && !boxes.includes(box)) {
+            itemBoxes.push({ box, items });
+          }
+        });
+      }
+
+      // CHANGED: usable when it has plain boxes OR item boxes
+      if (!Number.isInteger(id) || id <= 0 || (boxes.length === 0 && itemBoxes.length === 0)) {
         console.log(`⚠️ Skipping a config entry with no usable id or boxes: id=${e && e.id}`);
         continue;
       }
 
-      out.push({ id, name: (e && e.name) || '', boxes });
+      out.push({ id, name: (e && e.name) || '', boxes, itemBoxes });   // CHANGED: itemBoxes added
 
     }
 
@@ -248,6 +280,30 @@ module.exports = async function runSlotsEvent(page) {
   }
 }`;
 
+  // NEW: reads the items of every box (id and how many colours we own). Used only for item targets.
+  const ITEMS_QUERY = `query SlotEventData($eventId: Int!) {
+  slot(eventId: $eventId) {
+    EventInfo(eventId: $eventId) {
+      id
+      zones_info {
+        id
+        name
+        reward_coins_price
+        total_rewards_count {
+          total
+          owned
+        }
+        rewards {
+          regular {
+            id
+            owned_amount
+          }
+        }
+      }
+    }
+  }
+}`;
+
   const SPIN_MUTATION = `mutation EventSlotSpinRolls($eventId: Int!) {
   slot {
     SpinRollsMutation(eventId: $eventId) {
@@ -298,6 +354,33 @@ module.exports = async function runSlotsEvent(page) {
     BuyRewardMutation(eventId: $eventId, zoneId: $zoneId, rewardsCount: $rewardsCount) {
       status
       message
+      total_rewards_count {
+        id
+        total
+        owned
+      }
+      lady_stats {
+        emeralds
+        credits
+        dollars
+        fashion_points
+      }
+    }
+  }
+}`;
+
+  // NEW: same purchase, but the reply also tells which item we got (used by the item path)
+  const BUY_ITEM_MUTATION = `mutation EventSlotBuyReward($eventId: Int!, $zoneId: Int!, $rewardsCount: Int) {
+  slot {
+    BuyRewardMutation(eventId: $eventId, zoneId: $zoneId, rewardsCount: $rewardsCount) {
+      status
+      message
+      rewards {
+        regular {
+          id
+          owned_amount
+        }
+      }
       total_rewards_count {
         id
         total
@@ -435,6 +518,24 @@ module.exports = async function runSlotsEvent(page) {
 
   }
 
+  // NEW: item path pack rule. Best cost per joker among ALL emeralds-only packs.
+  // Returns that pack, or null when none exists. (The price cap is checked by the caller.)
+  function pickBestRatioPack(packs) {
+
+    const list = packs
+      .map((p, index) => ({
+        index,
+        amount: Number(p.amount),
+        cost: Number(p.price && p.price.emeralds),
+        ok: emeraldsOnly(p.price) && Number(p.amount) > 0
+      }))
+      .filter(p => p.ok)
+      .sort((a, b) => ((a.cost / a.amount) - (b.cost / b.amount)) || (b.amount - a.amount));
+
+    return list.length ? list[0] : null;
+
+  }
+
 
   // ==============================================================
   // 🧭 HEADER READER (live / active flashback / empty slot)
@@ -525,6 +626,79 @@ module.exports = async function runSlotsEvent(page) {
 
 
   // ==============================================================
+  // 🎯 NEW: READ THE ITEM TARGETS OF AN EVENT
+  // ==============================================================
+  // For every item box of the entry: the box (id, price, owned/total), the wanted item ids
+  // that really exist in that box, and which of them are still missing (owned in no colour).
+  // An id that is not in that box (or is a final reward) is ignored; "quiet" hides that log line.
+
+  async function readItemTargets(eventId, entry, quiet) {
+
+    const out = [];
+
+    if (!entry.itemBoxes || entry.itemBoxes.length === 0) return out;
+
+    const res = await runGraphQL({
+      operationName: 'SlotEventData',
+      query: ITEMS_QUERY,
+      variables: { eventId }
+    });
+
+    const data = gqlCheck(res, 'Slots item read');
+    const ev = data && data.slot && data.slot.EventInfo;
+
+    if (!ev || !Array.isArray(ev.zones_info)) {
+      throw new Error('Slots item data is missing from the reply.');
+    }
+
+    for (const ib of entry.itemBoxes) {
+
+      const z = ev.zones_info[ib.box - 1];
+
+      if (!z) {
+        if (!quiet) console.log(`⚠️ Item box number ${ib.box} does not exist in this event. Ignored.`);
+        continue;
+      }
+
+      const r = z.rewards && z.rewards.regular;
+      const regular = Array.isArray(r) ? r : (r ? [r] : []);
+
+      const wanted = [];
+      const ignored = [];
+
+      ib.items.forEach(id => {
+        if (regular.some(x => Number(x.id) === id)) wanted.push(id);
+        else ignored.push(id);
+      });
+
+      if (ignored.length > 0 && !quiet) {
+        console.log(`⚠️ Box ${ib.box}: item id(s) ${ignored.join(', ')} are not items of this box (or are the final prize). Ignored.`);
+      }
+
+      if (wanted.length === 0) continue;
+
+      const box = readBox(z, ib.box);
+
+      const missing = wanted.filter(id => {
+        const it = regular.find(x => Number(x.id) === id);
+        return !(Number(it && it.owned_amount) > 0);
+      });
+
+      out.push({ ...box, wanted, missing });
+
+    }
+
+    return out;
+
+  }
+
+  // NEW: an item target still needs work when a wanted item is missing and the box can still give items
+  function itemTargetOpen(t) {
+    return t.missing.length > 0 && pendingOf(t) > 0;
+  }
+
+
+  // ==============================================================
   // 🏁 ALL TARGET BOXES DONE
   // ==============================================================
 
@@ -605,16 +779,30 @@ module.exports = async function runSlotsEvent(page) {
 
     });
 
-    if (boxes.length === 0) {
+    // NEW: item targets (read once at the start; empty when the entry has none)
+    const itemTargets = await readItemTargets(eventId, entry, false);
+
+    // CHANGED: skip only when there is neither a plain box nor an item target
+    if (boxes.length === 0 && itemTargets.length === 0) {
       console.log('⏭️ None of your box numbers match a box of this event. Skipping.');
       return;
     }
 
-    console.log('📌 Your boxes, in order: ' + boxes.map(b => `${b.pos}=${b.name} (${b.id}, ${b.price} coins per item)`).join(' ; '));
-    console.log('📊 Progress: ' + boxes.map(b => `${b.name} ${b.owned}/${b.total}`).join(' | '));
+    if (boxes.length > 0) {
+      console.log('📌 Your boxes, in order: ' + boxes.map(b => `${b.pos}=${b.name} (${b.id}, ${b.price} coins per item)`).join(' ; '));
+      console.log('📊 Progress: ' + boxes.map(b => `${b.name} ${b.owned}/${b.total}`).join(' | '));
+    }
+
+    // NEW: show the item targets
+    if (itemTargets.length > 0) {
+      console.log('🎯 Item targets: ' + itemTargets.map(t =>
+        `box ${t.pos}=${t.name} (${t.price} coins per item, ${t.owned}/${t.total}): wanted ${t.wanted.join(',')} | still missing ${t.missing.length ? t.missing.join(',') : 'none'}`
+      ).join(' ; '));
+    }
 
     // ---- everything already done?
-    if (boxes.every(b => pendingOf(b) === 0)) {
+    // CHANGED: item targets must be done too
+    if (boxes.every(b => pendingOf(b) === 0) && !itemTargets.some(itemTargetOpen)) {
       await finishEvent(eventId, state);
       return;
     }
@@ -821,6 +1009,231 @@ module.exports = async function runSlotsEvent(page) {
 
     console.log(`🧾 Run summary: ${spins} spin(s), ${bought} item(s) bought.`);
 
+    // ==============================================================
+    // 🎯 NEW: ITEM PATH (only after every plain box is done)
+    // ==============================================================
+
+    if (itemTargets.some(itemTargetOpen)) {
+
+      if (!boxes.every(b => pendingOf(b) === 0)) {
+
+        console.log('ℹ️ Item targets wait: the plain boxes are not finished yet.');
+
+      } else {
+
+        console.log('🎯 Plain boxes are done. Starting the item targets.');
+
+        let cannotSpin = false;
+        let packNoteShown = false;
+        let itemBought = 0;
+
+        // one spin on the item path: joker rule = best-ratio pack, only if cheap enough
+        const itemSpinOnce = async () => {
+
+          if (tries < 1) {
+            console.log(`⏹️ [Items] No tries left. Cannot spin any more this run.`);
+            return false;
+          }
+
+          if (!emeraldsOnly(spinPrice)) {
+            console.log(`⏹️ [Items] The next spin is not priced in emeralds only (${safeText(spinPrice)}). Stopping, nothing sent.`);
+            return false;
+          }
+
+          const spinCost = Number(spinPrice.emeralds);
+
+          if (jokers === 0) {
+
+            const pick = pickBestRatioPack(packs);
+
+            if (!pick || pick.cost > ITEM_PACK_MAX_COST) {
+
+              if (!packNoteShown) {
+                console.log(
+                  pick
+                    ? `ℹ️ [Items] The best-ratio pack (${pick.amount} for ${pick.cost} emeralds) costs more than ${ITEM_PACK_MAX_COST}. Spinning without jokers.`
+                    : 'ℹ️ [Items] No emeralds-only joker pack. Spinning without jokers.'
+                );
+                packNoteShown = true;
+              }
+
+            } else if (emeralds - pick.cost - spinCost < EMERALD_FLOOR) {
+
+              console.log(`ℹ️ [Items] The ${pick.amount}-pack (${pick.cost} emeralds) would take us under ${EMERALD_FLOOR} emeralds. Spinning without jokers.`);
+
+            } else {
+
+              console.log(`🃏 [Items] Out of jokers. Buying the best-ratio pack: ${pick.amount} for ${pick.cost} emeralds.`);
+
+              const res = await runGraphQL({
+                operationName: 'EventSlotBuyJokers',
+                query: BUY_JOKERS_MUTATION,
+                variables: { eventId, packId: pick.index }
+              });
+
+              const data = gqlCheck(res, 'Buy jokers (items)');
+              const m = data && data.slot && data.slot.BuyJokersMutation;
+
+              if (!m || m.status !== 1) {
+                throw new Error(`Buy jokers failed. Status=${m && m.status}, message=${m && m.message}`);
+              }
+
+              const ls = readLadyStats(m.lady_stats, 'Buy jokers (items)');
+
+              checkDiamonds(ls.credits, 'buying jokers');
+
+              const newJokers = Number(m.jokers_owned);
+
+              if (newJokers !== jokers + pick.amount || ls.emeralds !== emeralds - pick.cost) {
+                throw new Error(
+                  `Joker purchase did not match: jokers ${jokers} -> ${newJokers} (expected +${pick.amount}), ` +
+                  `emeralds ${emeralds} -> ${ls.emeralds} (expected -${pick.cost}). Stopping.`
+                );
+              }
+
+              jokers = newJokers;
+              emeralds = ls.emeralds;
+
+              console.log(`✅ [Items] Jokers: ${jokers} | emeralds: ${emeralds}`);
+
+            }
+
+          }
+
+          if (emeralds - spinCost < EMERALD_FLOOR) {
+            console.log(`⏹️ [Items] A spin would take us under ${EMERALD_FLOOR} emeralds (have ${emeralds}). Cannot spin.`);
+            return false;
+          }
+
+          spins++;
+
+          if (spins > SAFETY_MAX_SPINS) {
+            throw new Error(`More than ${SAFETY_MAX_SPINS} spins in one run. Stopping.`);
+          }
+
+          const jokersBefore = jokers;
+          const coinsBefore = coins;
+
+          const res = await runGraphQL({
+            operationName: 'EventSlotSpinRolls',
+            query: SPIN_MUTATION,
+            variables: { eventId }
+          });
+
+          const data = gqlCheck(res, 'Spin (items)');
+          const m = data && data.slot && data.slot.SpinRollsMutation;
+
+          if (!m || m.status !== 1) {
+            throw new Error(`Spin failed. Status=${m && m.status}, message=${m && m.message}`);
+          }
+
+          const ti = m.tries_info;
+          const ls = readLadyStats(m.lady_stats, 'Spin (items)');
+
+          const newTries = Number(ti && ti.emerald_tries_amount);
+          const newJokers = Number(ti && ti.jokers_owned);
+          const newCoins = Number(ti && ti.coins);
+
+          if (![newTries, newJokers, newCoins].every(Number.isFinite) || !ti.spin_price) {
+            throw new Error('The spin reply is missing tries, jokers, coins or the next price. Stopping.');
+          }
+
+          checkDiamonds(ls.credits, 'a spin');
+
+          tries = newTries;
+          jokers = newJokers;
+          coins = newCoins;
+          emeralds = ls.emeralds;
+          spinPrice = ti.spin_price;
+
+          console.log(
+            `🎰 [Items] Spin ${spins}: jokers ${jokersBefore} -> ${jokers} | coins ${coinsBefore} -> ${coins} (+${coins - coinsBefore}) | ` +
+            `tries ${tries} | emeralds ${emeralds}`
+          );
+
+          return true;
+
+        };
+
+        for (const t of itemTargets) {
+
+          if (!itemTargetOpen(t)) continue;
+
+          console.log(`🎯 [Items] Box ${t.pos} "${t.name}": wanted ${t.wanted.join(',')} | missing ${t.missing.join(',')} | ${t.price} coins per item`);
+
+          while (itemTargetOpen(t)) {
+
+            if (coins >= t.price) {
+
+              const res = await runGraphQL({
+                operationName: 'EventSlotBuyReward',
+                query: BUY_ITEM_MUTATION,
+                variables: { eventId, zoneId: t.id, rewardsCount: 1 }
+              });
+
+              const data = gqlCheck(res, 'Buy item (items)');
+              const m = data && data.slot && data.slot.BuyRewardMutation;
+
+              if (!m || m.status !== 1) {
+                throw new Error(`Buy item failed. Status=${m && m.status}, message=${m && m.message}`);
+              }
+
+              const owned = Number(m.total_rewards_count && m.total_rewards_count.owned);
+              const total = Number(m.total_rewards_count && m.total_rewards_count.total);
+
+              if (!Number.isFinite(owned) || !Number.isFinite(total)) {
+                throw new Error('The buy reply has no box count. Stopping.');
+              }
+
+              const ls = readLadyStats(m.lady_stats, 'Buy item (items)');
+
+              checkDiamonds(ls.credits, 'buying an item');
+
+              t.owned = owned;
+              t.total = total;
+              coins -= t.price;
+              itemBought++;
+              bought++;
+
+              const wr = m.rewards && m.rewards.regular;
+              const got = Array.isArray(wr) ? wr : (wr ? [wr] : []);
+              const gotIds = got.map(x => Number(x.id));
+              const hit = gotIds.filter(id => t.missing.includes(id));
+
+              if (hit.length > 0) {
+                t.missing = t.missing.filter(id => !hit.includes(id));
+                console.log(`🌟 [Items] Got wanted item ${hit.join(',')}! | box ${t.owned}/${t.total} | still missing ${t.missing.length ? t.missing.join(',') : 'none'} | coins left (calculated): ${coins}`);
+              } else {
+                console.log(`🛒 [Items] Item ${gotIds.join(',') || '?'} bought (not wanted) | box ${t.owned}/${t.total} | coins left (calculated): ${coins}`);
+              }
+
+              continue;
+
+            }
+
+            if (cannotSpin) break;
+
+            const ok = await itemSpinOnce();
+
+            if (!ok) {
+              cannotSpin = true;
+              break;
+            }
+
+          }
+
+          if (t.missing.length === 0) {
+            console.log(`🏆 [Items] Box ${t.pos} "${t.name}": every wanted item is owned.`);
+          }
+
+        }
+
+        console.log(`🧾 Item path summary: ${itemBought} item(s) bought, ${spins} spin(s) in total this run.`);
+
+      }
+
+    }
+
     // ---- read the real numbers again and decide about deactivating
     state = await readState(eventId);
 
@@ -830,9 +1243,23 @@ module.exports = async function runSlotsEvent(page) {
       .map(pos => state.zones[pos - 1] ? readBox(state.zones[pos - 1], pos) : null)
       .filter(Boolean);
 
-    console.log('📊 Progress: ' + finalBoxes.map(b => `${b.name} ${b.owned}/${b.total}`).join(' | '));
+    if (finalBoxes.length > 0) {
+      console.log('📊 Progress: ' + finalBoxes.map(b => `${b.name} ${b.owned}/${b.total}`).join(' | '));
+    }
 
-    if (finalBoxes.length > 0 && finalBoxes.every(b => pendingOf(b) === 0)) {
+    // NEW: the real state of the item targets
+    const finalItems = await readItemTargets(eventId, entry, true);
+
+    if (finalItems.length > 0) {
+      console.log('🎯 Item targets now: ' + finalItems.map(t =>
+        `box ${t.pos} ${t.owned}/${t.total}: missing ${t.missing.length ? t.missing.join(',') : 'none'}`
+      ).join(' | '));
+    }
+
+    // CHANGED: deactivate only when the plain boxes AND the item targets are done
+    if ((finalBoxes.length > 0 || finalItems.length > 0) &&
+        finalBoxes.every(b => pendingOf(b) === 0) &&
+        !finalItems.some(itemTargetOpen)) {
       await finishEvent(eventId, state);
     }
 
@@ -878,13 +1305,21 @@ module.exports = async function runSlotsEvent(page) {
 
         }
 
+        // NEW: item targets count too
+        const its = await readItemTargets(eventId, entry, true);
+
+        for (const t of its) {
+          anyValid = true;
+          if (itemTargetOpen(t)) anyPending = true;
+        }
+
         if (!anyValid) {
           console.log('⏭️ None of your box numbers match this event. Not activating.');
           return false;
         }
 
         if (!anyPending) {
-          console.log('⏭️ All your boxes of this event are already done. Not activating.');
+          console.log('⏭️ All your boxes and items of this event are already done. Not activating.');
           return false;
         }
 
@@ -1036,7 +1471,11 @@ module.exports = async function runSlotsEvent(page) {
   for (const entry of config) {
 
     console.log(DIVIDER);
-    console.log(`🎰 Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | box numbers: ${entry.boxes.join(',')}`);
+    // CHANGED: also shows the item boxes
+    console.log(
+      `🎰 Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | box numbers: ${entry.boxes.join(',') || 'none'}` +
+      (entry.itemBoxes.length ? ` | item boxes: ${entry.itemBoxes.map(ib => `${ib.box}(${ib.items.join(',')})`).join(' ; ')}` : '')
+    );
 
     const header = await readHeader();
     const banner = header.banners.find(b => b.id === entry.id);
