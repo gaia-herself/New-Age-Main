@@ -40,12 +40,16 @@
 //
 // Diamond safety: diamonds must never drop (checked in every reply).
 // Any unexpected reply stops the run.
+//
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),   // NEW
+// https://v3.g.ladypopular.com if it is not set.                                          // NEW
 // ================================================================
 
 module.exports = async function runSlotsEvent(page) {
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
 
   const EMERALD_FLOOR = 100;      // never go below this many emeralds because of a spin or a pack
   const COINS_PER_JOKER = 10;     // your average: one joker spin is worth about 10 coins
@@ -543,7 +547,7 @@ module.exports = async function runSlotsEvent(page) {
 
   async function readHeader() {
 
-    await page.goto('https://v3.g.ladypopular.com/guild.php', {
+    await page.goto(`${BASE}/guild.php`, {   // CHANGED
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -749,7 +753,7 @@ module.exports = async function runSlotsEvent(page) {
 
     const eventId = entry.id;
 
-    await page.goto(`https://v3.g.ladypopular.com/events/slot.php?event_id=${eventId}`, {
+    await page.goto(`${BASE}/events/slot.php?event_id=${eventId}`, {   // CHANGED
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -1332,7 +1336,7 @@ module.exports = async function runSlotsEvent(page) {
     }
 
     // ---- read the whole slot events list (all pages) and find this event
-    const allEvents = await page.evaluate(async () => {
+    const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
 
       const out = [];
       let offset = 0;
@@ -1346,7 +1350,7 @@ module.exports = async function runSlotsEvent(page) {
 
         try {
 
-          const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+          const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
             method: 'POST',
             headers: {
               'Content-Type': 'application/x-www-form-urlencoded',
@@ -1389,7 +1393,7 @@ module.exports = async function runSlotsEvent(page) {
 
       return out;
 
-    });
+    }, BASE);   // CHANGED
 
     const ev = allEvents.find(e => Number(e.id) === eventId);
 
@@ -1411,14 +1415,14 @@ module.exports = async function runSlotsEvent(page) {
 
     console.log(`🎯 Activating flashback "${ev.title}" (${eventId}). Diamonds before: ${before.credits}`);
 
-    const act = await page.evaluate(async (id) => {
+    const act = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
 
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
 
       try {
 
-        const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -1435,7 +1439,7 @@ module.exports = async function runSlotsEvent(page) {
         clearTimeout(timer);
       }
 
-    }, eventId);
+    }, { id: eventId, base: BASE });   // CHANGED
 
     if (!act || act.status !== 1) {
       console.log(`❌ Activation refused. Status=${act && act.status}. Skipping this event.`);

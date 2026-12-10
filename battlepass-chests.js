@@ -15,11 +15,12 @@
 // and the script stops if they ever go down.
 // ================================================================
 
-const BASE = 'https://v3.g.ladypopular.com';
-const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
-const POPUP_URL = `${BASE}/ajax/battlepass/quests.php?type=getDailyQuestsPopup&page=welcome`;
-const PREVIOUS_URL = `${BASE}/ajax/battlepass/quests.php?type=getPreviousSeasonChestsPopup`;
-const CLAIM_URL = `${BASE}/ajax/battlepass/chest.php`;
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
+let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
+let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;      // CHANGED
+let POPUP_URL = `${BASE}/ajax/battlepass/quests.php?type=getDailyQuestsPopup&page=welcome`;   // CHANGED
+let PREVIOUS_URL = `${BASE}/ajax/battlepass/quests.php?type=getPreviousSeasonChestsPopup`;    // CHANGED
+let CLAIM_URL = `${BASE}/ajax/battlepass/chest.php`;    // CHANGED
 const REQUEST_TIMEOUT_MS = 60000;
 
 const STATS_QUERY = `query getLadyGlobalData {
@@ -34,6 +35,13 @@ const STATS_QUERY = `query getLadyGlobalData {
 }`;
 
 module.exports = async function runBattlePassChests(page) {
+
+  // NEW: use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;                                             // NEW
+  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                                          // NEW
+  POPUP_URL = `${BASE}/ajax/battlepass/quests.php?type=getDailyQuestsPopup&page=welcome`; // NEW
+  PREVIOUS_URL = `${BASE}/ajax/battlepass/quests.php?type=getPreviousSeasonChestsPopup`;  // NEW
+  CLAIM_URL = `${BASE}/ajax/battlepass/chest.php`;                                        // NEW
 
   console.log('🎁 Battle Pass chest collection starting...');
 

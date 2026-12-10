@@ -7,9 +7,16 @@
 //      forward for activation (zones are read before activating).
 // NEW: zone choice = favourite zones, then Lav (less favourite) zones,
 //      then the final-reward ranking.
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
+// CHANGED: the free flashback slot is read from the "Active flashbacks" section
+//          (the empty "1 Free flashback event" tile), not from every flashback
+//          banner in the header. Auto-unlocked flashbacks on new accounts sit in
+//          "New content" and do not use the slot.
 // ================================================================
 
 module.exports = async function runTeleport(page) {
+
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
 
   // ==============================================================
   // ⭐ MY FAVOURITES (this is the only block you need to edit)
@@ -229,7 +236,7 @@ module.exports = async function runTeleport(page) {
     const token = await getAuthToken();
 
     return await page.evaluate(
-      async ({ operationName, query, variables, token }) => {
+      async ({ operationName, query, variables, token, url }) => {   // CHANGED: url passed in
 
         const headers = {
           'Content-Type': 'application/json',
@@ -240,7 +247,7 @@ module.exports = async function runTeleport(page) {
         }
 
         const res = await fetch(
-          'https://v3.g.ladypopular.com/api/graphql/index.php',
+          url,   // CHANGED
           {
             method: 'POST',
             headers,
@@ -262,7 +269,7 @@ module.exports = async function runTeleport(page) {
         return await res.json();
 
       },
-      { operationName, query, variables, token }
+      { operationName, query, variables, token, url: `${BASE}/api/graphql/index.php` }   // CHANGED
     );
   }
 
@@ -877,7 +884,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   try {
 
     await page.goto(
-      'https://v3.g.ladypopular.com/guild.php',
+      `${BASE}/guild.php`,   // CHANGED
       {
         waitUntil: 'domcontentloaded',
         timeout: 60000
@@ -894,11 +901,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
   // ==============================================================
-  // DETECT CURRENTLY ACTIVE FLASHBACK EVENT
-  //   - a TELEPORT flashback banner  → play it
-  //   - a flashback of another type  → do nothing (only one flashback
-  //     can be active for free, so activating now would cost diamonds)
-  //   - no flashback at all          → activate one (free only)
+  // DETECT CURRENTLY ACTIVE FLASHBACK EVENT   (CHANGED)
+  //   - a TELEPORT flashback banner anywhere in the header → play it
+  //     (in your slot, or auto-unlocked on a new account)
+  //   - no teleport flashback, and the empty "1 Free flashback event"
+  //     tile is shown in "Active flashbacks" → the slot is free,
+  //     activate one (free only)
+  //   - no teleport flashback and no empty tile → something is in your
+  //     slot (or the page looks different), do nothing
   // ==============================================================
 
   const activeFlashbackElement = page.locator(
@@ -907,8 +917,9 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
   const activeFlashbackEvents = await activeFlashbackElement.count();
 
-  const anyFlashbackCount = await page.locator(
-    '#header-events-container .header-event-banner[data-is_flashback="1"]'
+  // CHANGED: the free slot is shown as an empty tile in the "Active flashbacks" section
+  const freeEventSlotCount = await page.locator(
+    '#header-events-container .flashbacks-slots .header-banner-empty-flashback-js.event_types'
   ).count();
 
 
@@ -945,17 +956,18 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     eventId = Number(activeFlashbackEvent.id);
 
-  } else if (anyFlashbackCount > 0) {
+  } else if (freeEventSlotCount === 0) {   // CHANGED
 
 
     // --------------------------------------------------------------
-    // CASE 1b
-    // A flashback of ANOTHER type is active. Activating a teleport
-    // flashback now would cost diamonds, so do nothing.
+    // CASE 1b   (CHANGED)
+    // No teleport flashback, and the flashback slot is NOT shown as
+    // free. Another event is in the slot (or the page looks different).
+    // Activating now could cost diamonds, so do nothing.
     // --------------------------------------------------------------
 
     console.log(
-      '⏭️ Another flashback event (not teleport) is active. Teleport does nothing, so no diamonds are spent.'
+      '⏭️ The flashback slot is not free (no empty "Free flashback event" tile). Teleport does nothing, so no diamonds are spent.'   // CHANGED
     );
 
     return;
@@ -964,10 +976,12 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
     // --------------------------------------------------------------
-    // CASE 2
-    // No flashback event is active.
+    // CASE 2   (CHANGED: reached when the empty slot tile is shown)
+    // No teleport flashback is active and the slot is free.
     // Continue to Teleport event request.
     // --------------------------------------------------------------
+
+    console.log('🆓 The flashback slot is free (empty "Free flashback event" tile). Looking for a Teleport event to activate.');   // CHANGED
 
 
     // ==============================================================
@@ -979,10 +993,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     try {
 
-      eventsResponse = await page.evaluate(async () => {
+      eventsResponse = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
 
         const response = await fetch(
-          'https://v3.g.ladypopular.com/ajax/events.php',
+          `${base}/ajax/events.php`,   // CHANGED
           {
             method: 'POST',
 
@@ -1005,7 +1019,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
         return await response.json();
 
-      });
+      }, BASE);   // CHANGED
 
 
       console.log(
@@ -1125,7 +1139,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
       try {
 
-        const allEvents = await page.evaluate(async () => {
+        const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
 
           const out = [];
           let offset = 0;
@@ -1133,7 +1147,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
           for (let i = 0; i < 30; i++) {
 
             const response = await fetch(
-              'https://v3.g.ladypopular.com/ajax/events.php',
+              `${base}/ajax/events.php`,   // CHANGED
               {
                 method: 'POST',
 
@@ -1179,7 +1193,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
           return out;
 
-        });
+        }, BASE);   // CHANGED
 
 
         const activatable = new Map();
@@ -1389,10 +1403,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
       try {
 
-        activationResponse = await page.evaluate(async (id) => {
+        activationResponse = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
 
           const response = await fetch(
-            'https://v3.g.ladypopular.com/ajax/events.php',
+            `${base}/ajax/events.php`,   // CHANGED
             {
               method: 'POST',
 
@@ -1412,7 +1426,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
           return await response.json();
 
-        }, cand.id);
+        }, { id: cand.id, base: BASE });   // CHANGED
 
 
       } catch (error) {
@@ -1487,7 +1501,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // STEP 1 — Go to event URL
   // ----------------------------------------------------------------
 
-  const teleportUrl = `https://v3.g.ladypopular.com/events/teleport.php?event_id=${eventId}`;
+  const teleportUrl = `${BASE}/events/teleport.php?event_id=${eventId}`;   // CHANGED
 
   console.log(`🌐 [Step 1] Navigating to event URL: ${teleportUrl}`);
 

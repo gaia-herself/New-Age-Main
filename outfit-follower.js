@@ -13,8 +13,10 @@
 // Otherwise the account keeps its own makeup.
 // OUTFIT_DRY_RUN=1 logs what it WOULD do without changing anything.
 // Console output: one line on success; the full log only when something is not a clean success.
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
 
-const BASE = 'https://v3.g.ladypopular.com';
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
+let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
 const DEFAULT_NAMES = ['f1', 'f2', 'f3'];
 const EVENING_FROM_HOUR = 5;
 const DRY_RUN = process.env.OUTFIT_DRY_RUN === '1';
@@ -449,6 +451,11 @@ async function dressFromBoard(page, clock) {
 
 // ---------------------------------------------------------------- entry point
 module.exports = async function runOutfitFollower(page) {
+  // NEW: use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;                                             // NEW
+  HEADERS.referer = `${BASE}/wardrobe.php?wardrobetype=lady&archive=0&category_id%5B0%5D=9`; // NEW
+  SALON_HEADERS.referer = `${BASE}/beauty_salon.php`;                                     // NEW
+
   buf = [];
   try {
     log(DRY_RUN ? '👗 Outfit follower (DRY RUN)' : '👗 Outfit follower');

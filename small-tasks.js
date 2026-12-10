@@ -16,6 +16,7 @@
 // no retries of any action. Each task has its own error catch: the others still run,
 // and the group reports "failed" at the end with the names.
 // This file loads no other files.
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
 // ================================================================
 
 module.exports = async function runSmallTasks(page) {
@@ -34,7 +35,7 @@ module.exports = async function runSmallTasks(page) {
   };
 
   // ---------------- SETTINGS ----------------
-  const BASE = 'https://v3.g.ladypopular.com';
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // CHANGED: this account's server
   const GUILD_URL = `${BASE}/guild.php`;
   const SHOW_COOLDOWN_MIN = 120;
   const RESERVE_DOLLARS = 50000;   // dollars never go below this

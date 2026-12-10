@@ -6,8 +6,10 @@
 // Diamonds: at most DIAMOND_CAP (default 60) are spent per run.
 // OUTFIT_DRY_RUN=1 logs what it WOULD do and changes nothing.
 // Console output: one line on a clean success; the full log when anything is not a clean success.
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
 
-const BASE = 'https://v3.g.ladypopular.com';
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
+let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
 const DRY_RUN = process.env.OUTFIT_DRY_RUN === '1';
 const MAIN_LADY_ID = String(process.env.MAIN_LADY_ID || '8859158');
 const DIAMOND_CAP = Number(process.env.DIAMOND_CAP || 60);
@@ -267,6 +269,11 @@ async function run(page) {
 
 // ---------------------------------------------------------------- entry point
 module.exports = async function runOutfitBuyer(page) {
+  // NEW: use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;       // NEW
+  FORM.referer = `${BASE}/mall/boutique.php`;       // NEW
+  HTML.referer = `${BASE}/welcome.php`;             // NEW
+
   buf = [];
   dirty = false;
   try {

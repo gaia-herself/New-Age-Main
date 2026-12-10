@@ -21,7 +21,7 @@
 
 module.exports = async function runBurnEnergy(page) {
 
-  const BASE = 'https://v3.g.ladypopular.com';
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // CHANGED: this account's server
   const ARENA_PATH = '/duels.php';
   const PAGEANT_PATH = '/beauty_pageant.php';
   const ARENA_AJAX = '/ajax/arena.php';

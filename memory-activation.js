@@ -3,10 +3,12 @@
 // Detect / activate (from YOUR list, free only) → use up free flips → free Start → Phase 1 and 2
 // Every flip is a request (no clicks). Tile positions in the logs count from 1.
 // Placeholder (decoration) tiles are read from the page and are NEVER flipped.
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
 // ================================================================
 
-const BASE = 'https://v3.g.ladypopular.com';
-const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
+let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
+let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;      // CHANGED
 
 // ---------------------------- SETTINGS ----------------------------
 // ⭐ YOUR MEMORY PRIORITY LIST (best first). Events not on this list are NEVER activated.
@@ -130,6 +132,10 @@ const RESET_BOARD_MUTATION = `mutation EventMemoryResetBoardMutation($eventId: I
 }`;
 
 module.exports = async function runMemoryActivation(page) {
+
+  // NEW: use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;      // NEW
+  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;   // NEW
 
   const log = (...a) => console.log(...a);
   const sleep = (ms) => page.waitForTimeout(ms);
@@ -437,11 +443,11 @@ module.exports = async function runMemoryActivation(page) {
   // ---------------------------- STEP: activate a whitelisted memory flashback (free only) ----------------------------
   async function activateFromList() {
     // read ALL pages of the memory event list
-    const all = await page.evaluate(async () => {
+    const all = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
       const out = [];
       let offset = 0;
       for (let i = 0; i < 30; i++) {
-        const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
           body: new URLSearchParams({
@@ -461,7 +467,7 @@ module.exports = async function runMemoryActivation(page) {
         await new Promise(r => setTimeout(r, 500));
       }
       return out;
-    });
+    }, BASE);   // CHANGED
 
     // only events that can be activated AND are a free activation
     const activatable = new Map();
@@ -484,15 +490,15 @@ module.exports = async function runMemoryActivation(page) {
 
     for (const cand of candidates.slice(0, MAX_PRIORITY_ATTEMPTS)) {
       log(`🎯 Activating memory event: ${cand.title} (ID ${cand.id}) | number ${cand.order} in your list`);
-      const resp = await page.evaluate(async (id) => {
-        const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+      const resp = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
+        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
           body: new URLSearchParams({ type: 'activateEvent', event_id: String(id) }),
           credentials: 'same-origin'
         });
         return await response.json();
-      }, cand.id);
+      }, { id: cand.id, base: BASE });   // CHANGED
 
       if (resp?.status === 1) {
         log(`✅ Memory flashback activated: ${cand.title}`);

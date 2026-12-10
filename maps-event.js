@@ -21,12 +21,16 @@
 // Diamond safety: no unlock request is ever sent. A click is only sent when
 // tries >= 1, emeralds >= 2 and the game's next-click price is exactly
 // 2 emeralds (no diamonds, no dollars). Any unexpected reply stops the run.
+//
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),   // NEW
+// https://v3.g.ladypopular.com if it is not set.                                          // NEW
 // ================================================================
 
 module.exports = async function runMapsEvent(page) {
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
 
 
   // ==============================================================
@@ -420,7 +424,7 @@ module.exports = async function runMapsEvent(page) {
 
   async function readHeader() {
 
-    await page.goto('https://v3.g.ladypopular.com/guild.php', {
+    await page.goto(`${BASE}/guild.php`, {   // CHANGED
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -715,7 +719,7 @@ module.exports = async function runMapsEvent(page) {
 
     const eventId = entry.id;
 
-    await page.goto(`https://v3.g.ladypopular.com/events/map.php?event_id=${eventId}`, {
+    await page.goto(`${BASE}/events/map.php?event_id=${eventId}`, {   // CHANGED
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -943,7 +947,7 @@ module.exports = async function runMapsEvent(page) {
     }
 
     // ---- read the whole map events list (all pages) and find this event
-    const allEvents = await page.evaluate(async () => {
+    const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
 
       const out = [];
       let offset = 0;
@@ -957,7 +961,7 @@ module.exports = async function runMapsEvent(page) {
 
         try {
 
-          const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+          const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
             method: 'POST',
             headers: {
               'Content-Type': 'application/x-www-form-urlencoded',
@@ -1000,7 +1004,7 @@ module.exports = async function runMapsEvent(page) {
 
       return out;
 
-    });
+    }, BASE);   // CHANGED
 
     const ev = allEvents.find(e => Number(e.id) === eventId);
 
@@ -1022,14 +1026,14 @@ module.exports = async function runMapsEvent(page) {
 
     console.log(`🎯 Activating flashback "${ev.title}" (${eventId}). Diamonds before: ${before.credits}`);
 
-    const act = await page.evaluate(async (id) => {
+    const act = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
 
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
 
       try {
 
-        const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -1046,7 +1050,7 @@ module.exports = async function runMapsEvent(page) {
         clearTimeout(timer);
       }
 
-    }, eventId);
+    }, { id: eventId, base: BASE });   // CHANGED
 
     if (!act || act.status !== 1) {
       console.log(`❌ Activation refused. Status=${act && act.status}. Skipping this event.`);

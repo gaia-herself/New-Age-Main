@@ -3,9 +3,12 @@
 // Detect live teleport → Zone detection → Zone activation → Playing
 // (No activation of the event itself: live events are already open.)
 // NEW: optional favourite zones per live event id (LIVE_FAVOURITES below).
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
 // ================================================================
 
 module.exports = async function runTeleportLive(page) {
+
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
 
   // ==============================================================
   // ⭐ NEW: FAVOURITE ZONES FOR LIVE EVENTS (optional, edit when you want)
@@ -51,13 +54,13 @@ module.exports = async function runTeleportLive(page) {
     const token = await getAuthToken();
 
     return await page.evaluate(
-      async ({ operationName, query, variables, token }) => {
+      async ({ operationName, query, variables, token, url }) => {   // CHANGED: url passed in
 
         const headers = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
         const res = await fetch(
-          'https://v3.g.ladypopular.com/api/graphql/index.php',
+          url,   // CHANGED
           {
             method: 'POST',
             headers,
@@ -73,7 +76,7 @@ module.exports = async function runTeleportLive(page) {
 
         return await res.json();
       },
-      { operationName, query, variables, token }
+      { operationName, query, variables, token, url: `${BASE}/api/graphql/index.php` }   // CHANGED
     );
   }
 
@@ -548,7 +551,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // ==============================================================
 
   try {
-    await page.goto('https://v3.g.ladypopular.com/guild.php', {
+    await page.goto(`${BASE}/guild.php`, {   // CHANGED
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -580,7 +583,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // STEP 1 — Go to event URL
   // ----------------------------------------------------------------
 
-  const teleportUrl = `https://v3.g.ladypopular.com/events/teleport.php?event_id=${eventId}`;
+  const teleportUrl = `${BASE}/events/teleport.php?event_id=${eventId}`;   // CHANGED
 
   console.log(`🌐 [Live Step 1] Navigating to event URL: ${teleportUrl}`);
 

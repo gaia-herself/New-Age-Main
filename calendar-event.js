@@ -15,7 +15,8 @@
 module.exports = async function runCalendarEvent(page) {
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
   const MAX_ROUNDS = 30;   // safety limit of claims per event per run
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -114,7 +115,7 @@ module.exports = async function runCalendarEvent(page) {
   // ==============================================================
 
   async function readHeader() {
-    await page.goto('https://v3.g.ladypopular.com/guild.php', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });   // CHANGED
     const header = await page.evaluate(() => {
       const root = document.querySelector('#header-events-container');
       if (!root) return null;

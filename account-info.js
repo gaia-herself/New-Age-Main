@@ -1,8 +1,9 @@
 // account-info.js
 // Read-only: collects account info and logs it to the console.
 
-const BASE = 'https://v3.g.ladypopular.com';
-const GRAPHQL_CONTEST_URL = 'https://ladygram.v3.g.ladypopular.com/graphql';
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
+let BASE = DEFAULT_BASE;                                // set per account at the start of the run
+const GRAPHQL_CONTEST_URL = 'https://ladygram.v3.g.ladypopular.com/graphql';   // CHANGED: the same address on every server
 const DIVIDER = '────────────────────────────────────────';
 
 const num = (v) => {
@@ -342,16 +343,21 @@ async function getContestInfo(page) {
   if (out.error) throw new Error(out.error);
 
   const d = out.json?.data;
-  if (out.json?.errors || !d?.arenaContestInfo || !d?.pageantContestInfo) {
+  // CHANGED: only fail when the reply has errors or BOTH contests are missing.
+  // A missing one (null, e.g. a new account with no pageant entry yet) is left blank.
+  if (out.json?.errors || !d || (!d.arenaContestInfo && !d.pageantContestInfo)) {
     throw new Error(`contest reply had no data: ${JSON.stringify(out.json).slice(0, 200)}`);
   }
 
-  const map = (c) => ({ wins: c.points, rank: c.position, league: c.league });
+  const map = (c) => c
+    ? { wins: c.points, rank: c.position, league: c.league }
+    : { wins: '', rank: '', league: '' };   // CHANGED: blank instead of an error
   return { arena: map(d.arenaContestInfo), pageant: map(d.pageantContestInfo) };
 }
 
 // The doll in her CURRENT outfit: one finished picture, linked from duels.php
 // (lady.<ladyId>.<hash>.webp). In the page source the slashes are written as \/ .
+// Most servers use photos.static-ladypopular.com, Russia uses photos.ladypopular.com.
 // A failed read is only logged: it does not count as an error step.
 async function getDollUrl(page, ladyId) {
   const res = await page.request.get(`${BASE}/duels.php`, {
@@ -365,7 +371,7 @@ async function getDollUrl(page, ladyId) {
   if (!res.ok()) throw new Error(`duels.php returned HTTP ${res.status()}`);
 
   const html = await res.text();
-  const re = /https:\\?\/\\?\/photos\.static-ladypopular\.com\\?\/ldp3\\?\/photos\\?\/[A-Za-z0-9_-]+\\?\/lady\.(\d+)\.[A-Za-z0-9]+\.webp/g;
+  const re = /https:\\?\/\\?\/photos\.(?:static-)?ladypopular\.com\\?\/ldp3\\?\/photos\\?\/[A-Za-z0-9_-]+\\?\/lady\.(\d+)\.[A-Za-z0-9]+\.webp/g;   // CHANGED: also accepts photos.ladypopular.com (Russia)
 
   let first = null;
   let m;
@@ -379,6 +385,9 @@ async function getDollUrl(page, ladyId) {
 
 module.exports = async function runAccountInfo(page) {
   console.log('📊 Collecting account info...');
+
+  // use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;   // CHANGED: the contest address is no longer set here
 
   const payload = { collectedAt: new Date().toISOString() };
   const errors = [];
@@ -467,8 +476,8 @@ module.exports = async function runAccountInfo(page) {
   }
   if (k) {
     console.log(
-      `⚔️ Arena: ${k.arena.league}, rank ${k.arena.rank}, wins ${k.arena.wins} | ` +
-      `👑 Pageant: ${k.pageant.league}, rank ${k.pageant.rank}, wins ${k.pageant.wins}`
+      `⚔️ Arena: ${k.arena.league || '-'}, rank ${k.arena.rank || '-'}, wins ${k.arena.wins === '' ? '-' : k.arena.wins} | ` +
+      `👑 Pageant: ${k.pageant.league || '-'}, rank ${k.pageant.rank || '-'}, wins ${k.pageant.wins === '' ? '-' : k.pageant.wins}`   // CHANGED: blanks show as "-"
     );
   }
   console.log(`🧍 Doll: ${payload.dollUrl || 'none'}`);

@@ -28,6 +28,31 @@ const runSmallTasks = require('./small-tasks.js');
 
 
 // ================================================================
+// 🌐 SERVER SETTINGS
+// ================================================================
+//
+// Each account in LP_ACCOUNTS may have a "site", e.g.
+//   "site": "https://ladypopular.bg"
+// Login opens that site. No site = https://ladypopular.com (as before).
+// After login the game address is read from the page and stored in
+// process.env.LP_BASE (e.g. https://v3.g.ladypopular.bg) for this account.
+// Other scripts can use process.env.LP_BASE instead of the fixed .com address.
+// Accepted game addresses (CHANGED):
+//   https://v3.g.<site>   most servers
+//   https://v3g.<site>    Russia (no dot after v3)
+//   https://v4.g.<site>   Arabic (any version number is accepted)
+//   https://g.<site>      Poland, Hebrew (no version at all)
+
+const DEFAULT_SITE = 'https://ladypopular.com';
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
+
+function gameBase() {
+  return process.env.LP_BASE || DEFAULT_BASE;
+}
+
+
+
+// ================================================================
 // 🧩 PHASE SETTINGS
 // ================================================================
 //
@@ -102,15 +127,17 @@ async function login(page, account) {
 
   console.log(`🔐 Logging into ${account.name}...`);
 
+  const site = account.site || DEFAULT_SITE;
+
   let loginSuccess = false;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
 
     try {
 
-      console.log(`🔐 [${account.name}] Attempt ${attempt}: Opening Lady Popular login page...`);
+      console.log(`🔐 [${account.name}] Attempt ${attempt}: Opening Lady Popular login page (${site})...`);
 
-      await page.goto('https://ladypopular.com', {
+      await page.goto(site, {
         waitUntil: 'domcontentloaded',
         timeout: 60000,
       });
@@ -198,10 +225,12 @@ async function collectDailyReward(page) {
   console.log(DIVIDER);
   console.log("🎁 Starting daily reward collection...");
 
+  const url = gameBase() + '/ajax/daily_rewards.php';
+
   // one request from inside the page, with a 60 s limit
   async function send(body) {
 
-    return await page.evaluate(async (body) => {
+    return await page.evaluate(async ({ body, url }) => {
 
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
@@ -209,7 +238,7 @@ async function collectDailyReward(page) {
       try {
 
         const res = await fetch(
-          'https://v3.g.ladypopular.com/ajax/daily_rewards.php',
+          url,
           {
             method: 'POST',
             headers: {
@@ -228,7 +257,7 @@ async function collectDailyReward(page) {
         clearTimeout(timer);
       }
 
-    }, body);
+    }, { body, url });
 
   }
 
@@ -305,6 +334,62 @@ async function collectDailyReward(page) {
 
   console.log("🎁 Daily reward collection block finished.");
   console.log(DIVIDER);
+
+}
+
+
+
+// ================================================================
+// 🇬🇧 SWITCH THE GAME TO ENGLISH (NEW)
+// ================================================================
+//
+// One request: type=changeLanguage&lang=en on this account's server.
+// Reply {"status":1} means done. Already English = nothing changes.
+// This function never stops the account: problems are only logged.
+
+async function setEnglish(page) {   // NEW
+
+  try {
+
+    const res = await page.evaluate(async (url) => {
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
+
+      try {
+
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Accept': 'application/json, text/javascript, */*; q=0.01',
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: 'type=changeLanguage&lang=en',
+          credentials: 'same-origin',
+          signal: ctrl.signal
+        });
+
+        const text = await r.text();
+        try { return JSON.parse(text); } catch (e) { return { status: null, http: r.status }; }
+
+      } finally {
+        clearTimeout(timer);
+      }
+
+    }, gameBase() + '/ajax/services.php');
+
+    if (res && res.status === 1) {
+      console.log('🇬🇧 Game language set to English.');
+    } else {
+      console.log(`⚠️ Could not set the language to English (status ${res && res.status}${res && res.http ? ', HTTP ' + res.http : ''}). Carrying on.`);
+    }
+
+  } catch (err) {
+
+    console.log(`⚠️ Language change failed: ${err.message}. Carrying on.`);
+
+  }
 
 }
 
@@ -447,7 +532,7 @@ async function logout(page, account) {
   console.log(`🚪 Logging out from ${account.name}...`);
 
   await page.goto(
-    'https://v3.g.ladypopular.com/logout.php',
+    gameBase() + '/logout.php',
     {
       waitUntil: 'domcontentloaded',
       timeout: 60000
@@ -546,6 +631,10 @@ async function logout(page, account) {
 
 
 
+    delete process.env.LP_BASE;   // never carry one account's server into the next
+
+
+
     try {
 
       // ----------------------------------------------------------
@@ -569,10 +658,40 @@ async function logout(page, account) {
 
 
       // ----------------------------------------------------------
+      // 🌐 GAME ADDRESS
+      // ----------------------------------------------------------
+
+      let base = '';
+
+      try { base = new URL(page.url()).origin; } catch (e) { base = ''; }
+
+      if (!/^https:\/\/(v\d+\.?)?g\./.test(base)) {   // CHANGED: accepts v3.g., v4.g., v3g. (Russia) and g. (Poland, Hebrew)
+
+        console.log(`🚫 ${account.name}: the game address after login does not look right (${page.url()}). Skipping all tasks for this account.`);
+
+        continue;
+
+      }
+
+      process.env.LP_BASE = base;
+
+      console.log(`🌐 Game address: ${base}`);
+
+
+
+      // ----------------------------------------------------------
       // 🎁 DAILY REWARD
       // ----------------------------------------------------------
 
       await collectDailyReward(page);
+
+
+
+      // ----------------------------------------------------------
+      // 🇬🇧 LANGUAGE (NEW)
+      // ----------------------------------------------------------
+
+      await setEnglish(page);   // NEW
 
 
 

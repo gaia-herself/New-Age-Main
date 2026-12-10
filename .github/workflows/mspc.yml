@@ -8,22 +8,22 @@ on:
         required: false
         default: 'false'
         type: string
-      maps_config:                                                              # NEW
-        description: 'Maps event list (JSON, sent by the trigger GAS). Leave empty to switch maps off.'   # NEW
-        required: false                                                         # NEW
-        default: ''                                                             # NEW
-        type: string                                                            # NEW
-      slots_config:                                                             # NEW
-        description: 'Slots event list (JSON, sent by the trigger GAS). Leave empty to switch slots off.'   # NEW
-        required: false                                                         # NEW
-        default: ''                                                             # NEW
-        type: string                                                            # NEW
+      maps_config:
+        description: 'Maps event list (JSON, sent by the trigger GAS). Leave empty to switch maps off.'
+        required: false
+        default: ''
+        type: string
+      slots_config:
+        description: 'Slots event list (JSON, sent by the trigger GAS). Leave empty to switch slots off.'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   run-mspc:
     runs-on: ubuntu-22.04
     # runs-on: ubuntu-latest (optional)
-    timeout-minutes: 25
+    timeout-minutes: 10
 
     steps:
       - name: ⬇️ Checkout repository
@@ -53,12 +53,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package.json') }}     # CHANGED (was package-lock.json)
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package.json') }}
           restore-keys: |
             ${{ runner.os }}-playwright-
 
       - name: 🌐 Install Playwright browsers
-        run: npx playwright install chromium                                    # CHANGED (removed --with-deps)
+        run: npx playwright install chromium
 
       - name: 🚀 Run mspc.js script
         run: node mspc.js
@@ -72,9 +72,10 @@ jobs:
           BOARD_URL: ${{ secrets.BOARD_URL }}
           BOARD_PASSWORD: ${{ secrets.BOARD_PASSWORD }}
           RUN_EXTRA: ${{ github.event.inputs.run_extra || 'false' }}
-          MAPS_CONFIG: ${{ github.event.inputs.maps_config || '' }}             # NEW
-          SLOTS_CONFIG: ${{ github.event.inputs.slots_config || '' }}           # NEW
+          MAPS_CONFIG: ${{ github.event.inputs.maps_config || '' }}
+          SLOTS_CONFIG: ${{ github.event.inputs.slots_config || '' }}
           BOARD_PUBLISH: 1
+          MAIN_LADY_ID: 8884227                                                 # NEW: 1-International is the main
 
       - name: 🖼️ Upload error screenshots if failed
         if: failure()

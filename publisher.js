@@ -1,5 +1,7 @@
 // publisher.js  (reads main's data from the game and sends it to the board)
-const BASE = 'https://v3.g.ladypopular.com';
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
+let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
 const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8859158';
 const FORM = {
   accept: '*/*', 'accept-language': 'en-US,en;q=0.9',
@@ -149,6 +151,11 @@ async function boardCall(payload) {
 }
 
 module.exports = async function runPublisher(page) {
+  // NEW: use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;                                           // NEW
+  FORM.referer = `${BASE}/wardrobe.php?wardrobetype=lady&archive=0&category_id%5B0%5D=9`; // NEW
+  HTML.referer = `${BASE}/welcome.php`;                                                 // NEW
+
   console.log('📰 PUBLISHER');
   const out = { errors: [] };
   const fail = (where, e) => { out.errors.push(`${where}: ${e.message}`); console.log(`❌ ${where}: ${e.message}`); };

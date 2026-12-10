@@ -3,10 +3,12 @@
 // Find live memory event → use up free flips → free Start → play with Phase 1 and 2
 // Every flip is a request (no clicks). Tile positions in the logs count from 1.
 // Placeholder (decoration) tiles are read from the page and are NEVER flipped.
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
 // ================================================================
 
-const BASE = 'https://v3.g.ladypopular.com';
-const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
+let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
+let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;      // CHANGED
 
 // ---------------------------- SETTINGS ----------------------------
 const BANNER_IS_FLASHBACK = '';   // '' = live event | '1' = flashback event (use '1' ONLY for testing)
@@ -127,6 +129,10 @@ const RESET_BOARD_MUTATION = `mutation EventMemoryResetBoardMutation($eventId: I
 }`;
 
 module.exports = async function runMemoryLive(page) {
+
+  // NEW: use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;      // NEW
+  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;   // NEW
 
   const log = (...a) => console.log(...a);
   const sleep = (ms) => page.waitForTimeout(ms);

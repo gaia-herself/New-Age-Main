@@ -40,6 +40,9 @@
 // Record keeping. At the end of the run (even after a crash) the script prints ONE line per
 // event that something happened in: BLOCKS_JSON {...} with items, lives used, bombs fired, packs
 // bought and emeralds paid BY THIS SCRIPT. A run in which nothing happened prints nothing.
+//
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),   // NEW
+// https://v3.g.ladypopular.com if it is not set.                                          // NEW
 // ================================================================
 
 module.exports = async function runBlocksEvent(page) {
@@ -72,8 +75,8 @@ module.exports = async function runBlocksEvent(page) {
   const BOMB_TABLE = [
     { fromOwned: 0,  bombs: 0 },   // 0 to 9 owned
     { fromOwned: 10, bombs: 1 },   // 10 to 19 owned
-    { fromOwned: 20, bombs: 3 },   // 20 to 29 owned
-    { fromOwned: 30, bombs: 4 },   // 30 to 39 owned
+    { fromOwned: 20, bombs: 2 },   // 20 to 29 owned
+    { fromOwned: 30, bombs: 3 },   // 30 to 39 owned
     { fromOwned: 40, bombs: 4 }    // 40 and more
   ];
   const MAX_BOMB_CAP = 4;          // hard maximum of normal bombs per item
@@ -81,7 +84,8 @@ module.exports = async function runBlocksEvent(page) {
   const T0 = Date.now();
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const GRAPHQL_URL = 'https://v3.g.ladypopular.com/api/graphql/index.php';
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
 
   const EMERALD_FLOOR = 100;        // bombs are only bought if emeralds after paying stay at or above this
   const NEAR_END_ITEMS = 1;         // only when exactly 1 item is left in the event = buy only what is missing
@@ -285,7 +289,7 @@ module.exports = async function runBlocksEvent(page) {
   // ==============================================================
 
   async function readHeader() {
-    await page.goto('https://v3.g.ladypopular.com/guild.php', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });   // CHANGED
     const header = await page.evaluate(() => {
       const root = document.querySelector('#header-events-container');
       if (!root) return null;
@@ -726,7 +730,7 @@ module.exports = async function runBlocksEvent(page) {
   async function sendMove(eventId, st, opt, curEm, curCr) {
     const booster = opt.type === 'bomb' ? 'bomb' : opt.type === 'color' ? 'color_bomb' : '';
     const vars = { eventId, zoneId: Number(st.id), positionX: opt.r, positionY: opt.c, booster };
-    const url = `https://v3.g.ladypopular.com/events/blocks.php?event_id=${eventId}`;
+    const url = `${BASE}/events/blocks.php?event_id=${eventId}`;   // CHANGED
     const maxAttempts = opt.type === 'click' ? 2 : 1;
     let nst = null, em = curEm, cr = curCr, closed = false, recovered = false;
 
@@ -1032,7 +1036,7 @@ module.exports = async function runBlocksEvent(page) {
 
   async function playEvent(eventId, title) {
 
-    await page.goto(`https://v3.g.ladypopular.com/events/blocks.php?event_id=${eventId}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(`${BASE}/events/blocks.php?event_id=${eventId}`, { waitUntil: 'domcontentloaded', timeout: 60000 });   // CHANGED
 
     let exits = 0;
 
@@ -1111,7 +1115,7 @@ module.exports = async function runBlocksEvent(page) {
 
   async function tryActivate() {
 
-    const allEvents = await page.evaluate(async () => {
+    const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
       const out = [];
       let offset = 0;
       for (let i = 0; i < 30; i++) {
@@ -1119,7 +1123,7 @@ module.exports = async function runBlocksEvent(page) {
         const timer = setTimeout(() => ctrl.abort(), 60000);
         let j;
         try {
-          const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+          const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
             body: new URLSearchParams({ 'event_types[]': 'blocks', 'ignore_won_rewards': 'false', type: 'loadMoreEvents', offset: String(offset), name: '' }),
@@ -1137,7 +1141,7 @@ module.exports = async function runBlocksEvent(page) {
         await new Promise(r => setTimeout(r, 500));
       }
       return out;
-    });
+    }, BASE);   // CHANGED
 
     console.log(`🔎 Blocks events read: ${allEvents.length}`);
 
@@ -1191,11 +1195,11 @@ module.exports = async function runBlocksEvent(page) {
     const before = await getStats();
     console.log(`🎯 Activating flashback "${ev.title}" (${ev.id}). Diamonds before: ${before.credits}`);
 
-    const act = await page.evaluate(async (id) => {
+    const act = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
       try {
-        const response = await fetch('https://v3.g.ladypopular.com/ajax/events.php', {
+        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
           body: new URLSearchParams({ type: 'activateEvent', event_id: String(id) }),
@@ -1206,7 +1210,7 @@ module.exports = async function runBlocksEvent(page) {
       } finally {
         clearTimeout(timer);
       }
-    }, Number(ev.id));
+    }, { id: Number(ev.id), base: BASE });   // CHANGED
 
     if (!act || act.status !== 1) { console.log(`❌ Activation refused. Status=${act && act.status}.`); return null; }
 
