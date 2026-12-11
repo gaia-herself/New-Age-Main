@@ -10,8 +10,11 @@
 //   Opens beauty_pageant.php once. Reads blue energy and tickets by fetch.
 //   Spends tickets above TICKET_RESERVE (even with under 2 blue energy),
 //   then judges one duel (random winner) and repeats while blue energy is 2+.
-//   A bad duel reply: wait 0.5 s and ask again, for up to 10 seconds.
-//   No wait after a judging.
+//   CHANGED: judging now works like a real player. The script clicks the real
+//   Judge button and lets the PAGE do the asking (it retries by itself and
+//   switches to its own fallback duel after about 10 s). The script only
+//   listens to the page's replies and judges the moment a duel shows up.
+//   It waits up to 20 s per judging. No judgeDuel requests are sent by us.
 //   Tickets earned by the LAST judging are left for a later call.
 //
 // SAFETY
@@ -21,15 +24,16 @@
 
 module.exports = async function runBurnEnergy(page) {
 
-  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // CHANGED: this account's server
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const ARENA_PATH = '/duels.php';
   const PAGEANT_PATH = '/beauty_pageant.php';
   const ARENA_AJAX = '/ajax/arena.php';
   const PAGEANT_AJAX = '/ajax/beauty_pageant.php';
 
   const ARENA_ROUNDS = 3;             // check-and-spend rounds
-  const JUDGE_WINDOW_MS = 10000;      // CHANGED: keep asking for a duel this long before skipping
-  const JUDGE_RETRY_PAUSE_MS = 500;   // CHANGED: pause after a bad duel reply only
+  const JUDGE_WINDOW_MS = 20000;      // CHANGED: wait this long for the page to bring a duel
+  const CHOOSE_WAIT_MS = 3000;        // CHANGED: wait for the page's own chooseWinner after clicking a lady
+  const BUTTON_WAIT_MS = 5000;        // CHANGED: wait this long for the Judge button to be clickable
   const MAX_SKIPS_IN_ROW = 3;         // skipped judgings before the pageant stops
   const MAX_JUDGINGS = 100;           // safety net only
 
@@ -257,66 +261,111 @@ module.exports = async function runBurnEnergy(page) {
 
   }
 
-  // CHANGED: asks for a duel; after a bad reply waits 0.5 s and asks again, for up to 10 s
-  async function getDuel() {
+  // CHANGED: listens to the page's own pageant replies (judgeDuel, getFakeJudgeDuel, chooseWinner)
+  function startWatch() {
+    const w = { found: null, cw: null };
 
-    const t0 = Date.now();
-    let tries = 0;
-    let lastReason = '';
-
-    const seconds = () => ((Date.now() - t0) / 1000).toFixed(1);
-
-    while (Date.now() - t0 < JUDGE_WINDOW_MS) {
-
-      tries++;
-
+    const handler = async resp => {
       try {
+        const req = resp.request();
+        if (req.method() !== 'POST' || !resp.url().includes(PAGEANT_AJAX)) return;
+        const body = req.postData() || '';
+        const text = await resp.text();
+        let j = null;
+        try { j = JSON.parse(text); } catch (e) { return; }
+        if (!j) return;
 
-        const res = await post(PAGEANT_AJAX, { action: 'judgeDuel' });
-        const ladies = [...String(res?.html || '').matchAll(/<a id="ladyIdContainer-(\d+)-([^"]+)"/g)];
+        if (body.includes('chooseWinner')) { w.cw = j; return; }
+        if (!/judgeDuel|getFakeJudgeDuel/.test(body)) return;
 
-        if (res?.duel_id && ladies.length === 2) {
-          if (tries > 1) console.log(`⌛ Duel received after ${tries} tries (${seconds()}s).`);
-          return {
-            duelId: res.duel_id,
+        const ladies = [...String(j.html || '').matchAll(/ladyIdContainer-(\d+)-([^"]+)"/g)];
+        if (!w.found && j.status === 1 && j.duel_id && ladies.length === 2) {
+          w.found = {
+            duelId: j.duel_id,
+            via: body.includes('getFakeJudgeDuel') ? 'fallback duel' : 'duel',
             ladies: ladies.map(m => ({ id: m[1], gameId: m[2] }))
           };
         }
+      } catch (e) { /* a reply we cannot read is simply ignored */ }
+    };
 
-        lastReason = `status ${res?.status}${res?.message ? ', ' + res.message : ''}`;
-
-      } catch (err) {
-        lastReason = err.message;
-      }
-
-      await page.waitForTimeout(JUDGE_RETRY_PAUSE_MS);   // CHANGED
-    }
-
-    console.log(`⚠️ No duel after ${tries} tries (${seconds()}s). Last reply: ${lastReason}`);
-    return null;
-
+    page.on('response', handler);
+    w.stop = () => page.off('response', handler);
+    return w;
   }
 
-  // one judging; returns true only when the game confirms our winner
-  async function judgeOnce(state) {
+  // CHANGED: clicks the real Judge (or Judge again) button; false if it never became clickable
+  async function clickJudgeButton() {
+    const t0 = Date.now();
+    while (Date.now() - t0 < BUTTON_WAIT_MS) {
+      const clicked = await page.evaluate(() => {
+        const vis = e => e && e.offsetParent !== null;
+        let b = document.querySelector('#judgeButton');
+        if (!vis(b)) {
+          b = [...document.querySelectorAll('a,button,div,span')]
+            .find(e => vis(e) && e.children.length === 0 && /^\s*Judge( again)?\s*$/i.test(e.textContent));
+        }
+        if (!b) return false;
+        b.click();
+        return true;
+      });
+      if (clicked) return true;
+      await page.waitForTimeout(250);
+    }
+    return false;
+  }
 
-    const duel = await getDuel();
+  // CHANGED: one judging, driven by the page; returns true only when the game confirms our winner
+  async function judgeOnce(state, watch) {
 
-    if (!duel) {
-      console.log('❌ No valid duel data. Skipping this judging.');
+    watch.found = null;
+    watch.cw = null;
+
+    if (!(await clickJudgeButton())) {
+      console.log('⚠️ The Judge button was not clickable. Reloading the page.');
+      await openPage(PAGEANT_PATH);
       return false;
     }
 
-    const winner = duel.ladies[Math.random() < 0.5 ? 0 : 1];
+    const t0 = Date.now();
+    while (!watch.found && Date.now() - t0 < JUDGE_WINDOW_MS) {
+      await page.waitForTimeout(150);
+    }
 
+    if (!watch.found) {
+      console.log(`⚠️ No duel after ${((Date.now() - t0) / 1000).toFixed(1)}s. Skipping this judging and reloading the page.`);
+      await openPage(PAGEANT_PATH);
+      return false;
+    }
+
+    const duel = watch.found;
+    console.log(`⌛ ${duel.via} arrived after ${((Date.now() - t0) / 1000).toFixed(1)}s.`);
+
+    const winner = duel.ladies[Math.random() < 0.5 ? 0 : 1];
     console.log(`🎲 Randomly selected ${winner.id} (${winner.gameId}).`);
 
-    const res = await post(PAGEANT_AJAX, {
-      action: 'chooseWinner',
-      duel_id: duel.duelId,
-      winner_id: winner.id,
-      winner_game_id: winner.gameId
-    });
+    // click the lady on the page, so the page sends the winner choice itself
+    await page.evaluate(({ id, gameId }) => {
+      const el = document.getElementById(`ladyIdContainer-${id}-${gameId}`);
+      if (el) el.click();
+    }, winner);
+
+    const w0 = Date.now();
+    while (!watch.cw && Date.now() - w0 < CHOOSE_WAIT_MS) {
+      await page.waitForTimeout(100);
+    }
+
+    let res = watch.cw;
+
+    if (!res) {
+      console.log('ℹ️ The page did not send the winner choice. Sending it myself.');
+      res = await post(PAGEANT_AJAX, {
+        action: 'chooseWinner',
+        duel_id: duel.duelId,
+        winner_id: winner.id,
+        winner_game_id: winner.gameId
+      });
+    }
 
     checkDiamonds(res?.lady_stats?.credits);
 
@@ -336,6 +385,8 @@ module.exports = async function runBurnEnergy(page) {
     state.tickets = tickets;
 
     console.log(`👑 Judged duel ${duel.duelId} ✔️ | blue energy ${blue} | tickets ${tickets}`);
+
+    await page.waitForTimeout(1000);   // let the page show its "Judge again" button
     return true;
 
   }
@@ -358,46 +409,54 @@ module.exports = async function runBurnEnergy(page) {
 
     console.log(`🔷 You have ${state.blue} blue energy. Judge cycles: ${Math.floor(state.blue / 2)}`);
 
-    while (attempts < MAX_JUDGINGS) {
+    const watch = startWatch();     // CHANGED
 
-      // 1) tickets first, to make room
-      if (ticketsOk) {
-        const before = state.tickets;
-        ticketsOk = await spendTickets(state);
-        if (state.tickets < before) uncheckedSpend = true;
+    try {
+
+      while (attempts < MAX_JUDGINGS) {
+
+        // 1) tickets first, to make room
+        if (ticketsOk) {
+          const before = state.tickets;
+          ticketsOk = await spendTickets(state);
+          if (state.tickets < before) uncheckedSpend = true;
+        }
+
+        // 2) enough blue energy?
+        if (state.blue < 2) break;
+
+        // 3) judge once
+        attempts++;
+        let ok = false;
+
+        try {
+          ok = await judgeOnce(state, watch);
+        } catch (err) {
+          if (err.fatal) throw err;
+          console.log(`⚠️ Judging failed: ${err.message}`);
+        }
+
+        if (ok) {
+          judged++;
+          skipsInRow = 0;
+          uncheckedSpend = false;
+          if (state.blue < 2) break;      // the tickets from this judging are left
+          continue;
+        }
+
+        skipsInRow++;
+
+        if (skipsInRow >= MAX_SKIPS_IN_ROW) {
+          console.log(`⛔ ${MAX_SKIPS_IN_ROW} judgings skipped in a row. Stopping the pageant.`);
+          break;
+        }
+
+        state = await freshState();       // see what really happened
+        if (state.blue < 2) break;
       }
 
-      // 2) enough blue energy?
-      if (state.blue < 2) break;
-
-      // 3) judge once
-      attempts++;
-      let ok = false;
-
-      try {
-        ok = await judgeOnce(state);
-      } catch (err) {
-        if (err.fatal) throw err;
-        console.log(`⚠️ Judging failed: ${err.message}`);
-      }
-
-      if (ok) {
-        judged++;
-        skipsInRow = 0;
-        uncheckedSpend = false;
-        if (state.blue < 2) break;      // the tickets from this judging are left
-        continue;
-      }
-
-      skipsInRow++;
-
-      if (skipsInRow >= MAX_SKIPS_IN_ROW) {
-        console.log(`⛔ ${MAX_SKIPS_IN_ROW} judgings skipped in a row. Stopping the pageant.`);
-        break;
-      }
-
-      state = await freshState();       // see what really happened
-      if (state.blue < 2) break;
+    } finally {
+      watch.stop();                       // CHANGED
     }
 
     // ticket replies carry no diamond count, so check once if needed
