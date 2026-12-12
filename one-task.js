@@ -5,22 +5,23 @@
 // STEPS (pick what to run):
 //   1 = new profile picture (save outfit "delulu", take photo,
 //       set as profile picture, delete all saved outfits except F1)
+//   2 = unlock salon item type 7, number 18 (31 emeralds)     // NEW
 //
 // ''      = off
 // '1'     = only step 1
 // '1-3'   = steps 1, 2, 3
 // '1,3-5' = steps 1, 3, 4, 5
 //
-// The MAIN account is always skipped, for every step.   // NEW
+// The MAIN account is always skipped, for every step.
 // ================================================================
 
 module.exports = async function runOneTask(page) {
 
-  const STEPS = '';            // <-- change this
+  const STEPS = '2';            // <-- change this
 
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
-  const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8884227';   // NEW
-  const MAIN_BASE = 'https://v3.g.ladypopular.com';             // NEW (main is on International)
+  const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8884227';
+  const MAIN_BASE = 'https://v3.g.ladypopular.com';             // main is on International
   const TEMP_OUTFIT = 'delulu';
   const KEEP_OUTFIT = 'F1';
 
@@ -240,11 +241,73 @@ module.exports = async function runOneTask(page) {
 
 
   // ==============================================================
+  // 2️⃣ STEP 2: UNLOCK SALON ITEM                         // NEW
+  // ==============================================================
+
+  async function unlockSalonItem() {   // NEW
+
+    const ITEM_TYPE = 7;
+    const ITEM_NUM = 18;
+    const PRICE_EMERALDS = 31;
+
+    const balance = async () => {
+      const d = await graphql('getLadyGlobalData', 'query getLadyGlobalData { main { LadyStatsInfo { emeralds credits } } }', {});
+      const s = d.main && d.main.LadyStatsInfo;
+      const emeralds = Number(s && s.emeralds);
+      const credits = Number(s && s.credits);
+      if (!Number.isFinite(emeralds) || !Number.isFinite(credits)) throw new Error('Could not read emeralds / diamonds. Nothing bought.');
+      return { emeralds, credits };
+    };
+
+    // ---- find the item first, so it is never bought twice
+    let item = null;
+
+    for (let p = 1; p <= 30 && !item; p++) {
+      const res = await form('/ajax/beauty_salon_lady.php', new URLSearchParams(
+        `type=getItemsByFilter&page=${p}&category_id%5B%5D=${ITEM_TYPE}&archive=0&default_category=0`
+      ));
+      if (!res || !Array.isArray(res.items)) throw new Error(`Could not read the salon list: ${clean(res)}`);
+      item = res.items.find(i => Number(i.type) === ITEM_TYPE && Number(i.num) === ITEM_NUM) || null;
+      if (!res.hasMore) break;
+    }
+
+    if (!item) throw new Error(`Item ${ITEM_TYPE}/${ITEM_NUM} is not in the salon list. Nothing bought.`);
+
+    if ([true, 1, '1'].includes(item.unlocked)) {
+      console.log('ℹ️ Already unlocked. Nothing bought.');
+      return;
+    }
+
+    if (![false, 0, '0'].includes(item.unlocked)) {
+      throw new Error(`Cannot tell if it is unlocked (value ${clean(item.unlocked)}). Nothing bought.`);
+    }
+
+    const before = await balance();
+
+    if (before.emeralds < PRICE_EMERALDS) {
+      console.log(`⚠️ Only ${before.emeralds} emeralds, needs ${PRICE_EMERALDS}. Nothing bought.`);
+      return;
+    }
+
+    const bought = await form('/ajax/beauty_salon_lady.php', new URLSearchParams({
+      type: 'unlockItem', itemType: String(ITEM_TYPE), itemNum: String(ITEM_NUM)
+    }));
+    if (!bought || bought.status !== 1) throw new Error(`Unlock failed: ${clean(bought)}`);
+
+    const after = await balance();
+    if (after.credits < before.credits) throw new Error(`DIAMONDS WENT DOWN (${before.credits} -> ${after.credits}).`);
+
+    console.log(`✅ Unlocked. Emeralds ${before.emeralds} -> ${after.emeralds}, diamonds ${after.credits} (no change)`);
+  }
+
+
+  // ==============================================================
   // 🚀 MAIN
   // ==============================================================
 
   const TASKS = {
-    1: { name: 'New profile picture', run: profilePicture }
+    1: { name: 'New profile picture', run: profilePicture },
+    2: { name: 'Unlock salon item 7/18', run: unlockSalonItem }   // NEW
   };
 
   if (!STEPS.trim()) {
@@ -265,7 +328,7 @@ module.exports = async function runOneTask(page) {
 
   await page.goto(BASE + '/wardrobe.php', { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-  // NEW: never run on the main account. If the Lady ID cannot be read, nothing runs.
+  // never run on the main account. If the Lady ID cannot be read, nothing runs.
   const ladyId = ((await page.content()).match(/var\s+LADY_ID\s*=\s*['"]?(\d+)/) || [])[1];
   if (!ladyId) throw new Error('Could not read the Lady ID. Nothing run.');
   if (ladyId === MAIN_LADY_ID && BASE === MAIN_BASE) {
