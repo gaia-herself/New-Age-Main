@@ -16,7 +16,7 @@
 
 module.exports = async function runOneTask(page) {
 
-  const STEPS = '1';            // <-- change this
+  const STEPS = '';            // <-- change this
 
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8884227';   // NEW
