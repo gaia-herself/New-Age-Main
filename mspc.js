@@ -24,6 +24,7 @@ const runPublisher = require('./publisher.js');
 const runCalendarEvent = require('./calendar-event.js');
 const runOutfitFollower = require('./outfit-follower.js'); //reverting back
 const runSmallTasks = require('./small-tasks.js');
+const runOneTask = require('./one-task.js'); // NEW
 
 
 
@@ -95,6 +96,7 @@ function setTicketReserve(value) {
 
 const scripts = [
 
+  { name: 'One Task', fn: runOneTask, alwaysRun: true }, // NEW
   { name: 'Publisher', fn: runPublisher, alwaysRun: true },
   { name: 'Outfit Buyer', fn: runOutfitBuyer, alwaysRun: true },
   { name: 'Outfit Follower', fn: runOutfitFollower, alwaysRun: true },
