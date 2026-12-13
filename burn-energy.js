@@ -9,7 +9,9 @@
 // PAGEANT
 //   Opens beauty_pageant.php once. Reads blue energy and tickets by fetch.
 //   Spends tickets above TICKET_RESERVE (even with under 2 blue energy),
-//   then judges one duel (random winner) and repeats while blue energy is 2+.
+//   then judges one duel and repeats while blue energy is 2+.
+//   NEW (preferred): if exactly one of the two ladies is in PREFERRED_LADIES,
+//   she wins. If both or neither are, the winner is random.
 //   CHANGED: judging now works like a real player. The script clicks the real
 //   Judge button and lets the PAGE do the asking (it retries by itself and
 //   switches to its own fallback duel after about 10 s). The script only
@@ -36,6 +38,28 @@ module.exports = async function runBurnEnergy(page) {
   const BUTTON_WAIT_MS = 5000;        // CHANGED: wait this long for the Judge button to be clickable
   const MAX_SKIPS_IN_ROW = 3;         // skipped judgings before the pageant stops
   const MAX_JUDGINGS = 100;           // safety net only
+
+  // NEW (preferred): 'ladyId|server tag', one account per server
+  const PREFERRED_LADIES = new Set([
+    '8884227|int',    // International
+    '1804972|bg',     // Bulgaria
+    '580494|hu',      // Hungary
+    '303650|gr',      // Greece
+    '1190171|ro',     // Romania
+    '854834|cz',      // Czech
+    '508607|sk',      // Slovakia
+    '449302|hr',      // Croatia
+    '446753|de',      // Germany
+    '440582|it',      // Italy
+    '1275273|es',     // Spain
+    '2215846|ru',     // Russia
+    '2465429|br',     // Portuguese
+    '594259|tr',      // Turkey
+    '1036349|lfr',    // France
+    '1132842|pl',     // Polish
+    '773275|il',      // Hebrew
+    '3199808|ar'      // Arabic
+  ]);
 
   const reserveRaw = Number(process.env.TICKET_RESERVE ?? 90);
   const TICKET_RESERVE = Number.isFinite(reserveRaw) ? reserveRaw : 90;
@@ -341,8 +365,16 @@ module.exports = async function runBurnEnergy(page) {
     const duel = watch.found;
     console.log(`⌛ ${duel.via} arrived after ${((Date.now() - t0) / 1000).toFixed(1)}s.`);
 
-    const winner = duel.ladies[Math.random() < 0.5 ? 0 : 1];
-    console.log(`🎲 Randomly selected ${winner.id} (${winner.gameId}).`);
+    // NEW (preferred): exactly one preferred lady wins, otherwise random
+    const preferred = duel.ladies.filter(l => PREFERRED_LADIES.has(`${l.id}|${l.gameId}`));
+    let winner;
+    if (preferred.length === 1) {
+      winner = preferred[0];
+      console.log(`💖 Preferred lady found: ${winner.id} (${winner.gameId}).`);
+    } else {
+      winner = duel.ladies[Math.random() < 0.5 ? 0 : 1];
+      console.log(`🎲 Randomly selected ${winner.id} (${winner.gameId}).`);
+    }
 
     // click the lady on the page, so the page sends the winner choice itself
     await page.evaluate(({ id, gameId }) => {
