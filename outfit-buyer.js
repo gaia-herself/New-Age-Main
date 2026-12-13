@@ -2,7 +2,7 @@
 // Followers only (never main). Runs on every hourly run. Buys what this account is missing, based on today's record on the board:
 //  1) items from collections main owns from (live, or the flashback one)
 //  2) mall items main is wearing (only when the record says "dress up")
-// Unlocks the flashback collection when: no flashback collection is active here and the free slot is available.
+// Unlocks the flashback collection when the free slot is available (an auto-unlocked flashback collection does not use the slot).   // CHANGED
 // Diamonds: at most DIAMOND_CAP (default 60) are spent per run.
 // OUTFIT_DRY_RUN=1 logs what it WOULD do and changes nothing.
 // Console output: one line on a clean success; the full log when anything is not a clean success.
@@ -204,7 +204,7 @@ async function run(page) {
     let tile = tiles.find(t => t.id === c.id);
     if (!tile) {
       if (c.kind !== 'flashback') { log(`⏭️ ${c.name} (live) is not active on this account. Skipping.`); continue; }
-      if (tiles.some(t => t.flashback)) { log(`⏭️ ${c.name}: another flashback collection is already active here. Not unlocking a second one.`); continue; }
+      // CHANGED: only the empty slot decides (an auto-unlocked flashback collection does not use it)
       if (!freeSlot) { log(`⏭️ ${c.name}: no free flashback slot on this account. Not unlocking.`); continue; }
       if (DRY_RUN) { log(`🧪 DRY RUN: would unlock ${c.name} (${c.id}) now.`); continue; }
       const u = await postJson(page, '/ajax/mall/boutique.php', `action=unlockCollection&collectionId=${c.id}`);
