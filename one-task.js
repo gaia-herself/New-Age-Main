@@ -6,7 +6,7 @@
 //   1 = new profile picture (save outfit "delulu", take photo,
 //       set as profile picture, delete all saved outfits except F1)
 //   2 = unlock salon item type 7, number 18 (31 emeralds)
-//   3 = unlock salon items 2/17 (31 emeralds) and 2/31 (244 emeralds)   // NEW
+//   3 = unlock salon items 2/17 and 2/31, NO CHECKS (one costs 12 diamonds)   // NEW
 //
 // ''      = off
 // '1'     = only step 1
@@ -18,7 +18,7 @@
 
 module.exports = async function runOneTask(page) {
 
-  const STEPS = '3';            // <-- change this
+  const STEPS = '';            // <-- change this
 
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8884227';
@@ -242,15 +242,14 @@ module.exports = async function runOneTask(page) {
 
 
   // ==============================================================
-  // 🛍️ SALON UNLOCK (shared by steps 2 and 3)                 // CHANGED
+  // 2️⃣ STEP 2: UNLOCK SALON ITEM 7/18 (unchanged: with its checks)
   // ==============================================================
-  // Finds the item first (never bought twice), skips if already unlocked
-  // or if emeralds are below the price, unlocks, checks diamonds.
-  // No emerald floor: the price itself is the only limit.
 
-  async function unlockSalonItem(ITEM_TYPE, ITEM_NUM, PRICE_EMERALDS) {   // CHANGED (was fixed 7/18/31)
+  async function unlockSalonItem() {
 
-    const label = `${ITEM_TYPE}/${ITEM_NUM}`;
+    const ITEM_TYPE = 7;
+    const ITEM_NUM = 18;
+    const PRICE_EMERALDS = 31;
 
     const balance = async () => {
       const d = await graphql('getLadyGlobalData', 'query getLadyGlobalData { main { LadyStatsInfo { emeralds credits } } }', {});
@@ -266,70 +265,67 @@ module.exports = async function runOneTask(page) {
 
     for (let p = 1; p <= 30 && !item; p++) {
       const res = await form('/ajax/beauty_salon_lady.php', new URLSearchParams(
-        `type=getItemsByFilter&page=${p}&category_id%5B%5D=${ITEM_TYPE}&archive=0&default_category=0`
+        `type=getItemsByFilter&page=${p}&category_id%5B%5D=${ITEM_TYPE}&archive=0&default_category=0`   // CHANGED: category_id (was categoryid)
       ));
       if (!res || !Array.isArray(res.items)) throw new Error(`Could not read the salon list: ${clean(res)}`);
       item = res.items.find(i => Number(i.type) === ITEM_TYPE && Number(i.num) === ITEM_NUM) || null;
       if (!res.hasMore) break;
     }
 
-    if (!item) throw new Error(`Item ${label} is not in the salon list. Nothing bought.`);
+    if (!item) throw new Error(`Item ${ITEM_TYPE}/${ITEM_NUM} is not in the salon list. Nothing bought.`);
 
     if ([true, 1, '1'].includes(item.unlocked)) {
-      console.log(`ℹ️ Item ${label}: already unlocked. Nothing bought.`);
+      console.log('ℹ️ Already unlocked. Nothing bought.');
       return;
     }
 
     if (![false, 0, '0'].includes(item.unlocked)) {
-      throw new Error(`Item ${label}: cannot tell if it is unlocked (value ${clean(item.unlocked)}). Nothing bought.`);
+      throw new Error(`Cannot tell if it is unlocked (value ${clean(item.unlocked)}). Nothing bought.`);
     }
 
     const before = await balance();
 
     if (before.emeralds < PRICE_EMERALDS) {
-      console.log(`⚠️ Item ${label}: only ${before.emeralds} emeralds, needs ${PRICE_EMERALDS}. Nothing bought.`);
+      console.log(`⚠️ Only ${before.emeralds} emeralds, needs ${PRICE_EMERALDS}. Nothing bought.`);
       return;
     }
 
     const bought = await form('/ajax/beauty_salon_lady.php', new URLSearchParams({
       type: 'unlockItem', itemType: String(ITEM_TYPE), itemNum: String(ITEM_NUM)
     }));
-    if (!bought || bought.status !== 1) throw new Error(`Unlock of ${label} failed: ${clean(bought)}`);
+    if (!bought || bought.status !== 1) throw new Error(`Unlock failed: ${clean(bought)}`);
 
     const after = await balance();
     if (after.credits < before.credits) throw new Error(`DIAMONDS WENT DOWN (${before.credits} -> ${after.credits}).`);
 
-    console.log(`✅ Item ${label} unlocked. Emeralds ${before.emeralds} -> ${after.emeralds}, diamonds ${after.credits} (no change)`);
+    console.log(`✅ Unlocked. Emeralds ${before.emeralds} -> ${after.emeralds}, diamonds ${after.credits} (no change)`);
   }
 
-  // 2️⃣ STEP 2: salon item 7/18 (unchanged behaviour)
-  const step2 = () => unlockSalonItem(7, 18, 31);   // CHANGED
-
 
   // ==============================================================
-  // 3️⃣ STEP 3: SALON ITEMS 2/17 AND 2/31                       // NEW
+  // 3️⃣ STEP 3: SALON ITEMS 2/17 AND 2/31, NO CHECKS            // NEW
   // ==============================================================
-  // Item 2/31 runs even if 2/17 failed or was skipped.
-  // If one of them fails, the error is raised after both were tried.
+  // Just two unlock requests, one after the other. No balance check,
+  // no diamond guard, no "already unlocked" check. Every reply is logged.
+  // A refused item does not stop the next one.
 
   async function step3() {   // NEW
     const wanted = [
-      { type: 2, num: 17, price: 31 },
-      { type: 2, num: 31, price: 244 }
+      { type: 2, num: 17 },
+      { type: 2, num: 31 }
     ];
-    const errors = [];
 
     for (const w of wanted) {
-      try {
-        await unlockSalonItem(w.type, w.num, w.price);
-      } catch (e) {
-        console.log(`❌ Item ${w.type}/${w.num}: ${e.message}`);
-        errors.push(`${w.type}/${w.num}: ${e.message}`);
-        if (/DIAMONDS WENT DOWN/.test(e.message)) break;   // never go on after a diamond drop
+      const res = await form('/ajax/beauty_salon_lady.php', new URLSearchParams({
+        type: 'unlockItem', itemType: String(w.type), itemNum: String(w.num)
+      }));
+      const ls = res && res.lady_stats;
+      if (res && res.status === 1) {
+        console.log(`✅ Item ${w.type}/${w.num} unlocked. Emeralds ${ls ? ls.emeralds : '?'} | diamonds ${ls ? ls.credits : '?'}`);
+      } else {
+        console.log(`⚠️ Item ${w.type}/${w.num}: not unlocked. Reply: ${clean(res)}`);
       }
     }
-
-    if (errors.length) throw new Error(`Step 3 had problems: ${errors.join(' | ')}`);
   }
 
 
@@ -339,8 +335,8 @@ module.exports = async function runOneTask(page) {
 
   const TASKS = {
     1: { name: 'New profile picture', run: profilePicture },
-    2: { name: 'Unlock salon item 7/18', run: step2 },                       // CHANGED
-    3: { name: 'Unlock salon items 2/17 and 2/31', run: step3 }              // NEW
+    2: { name: 'Unlock salon item 7/18', run: unlockSalonItem },
+    3: { name: 'Unlock salon items 2/17 and 2/31 (no checks)', run: step3 }   // NEW
   };
 
   if (!STEPS.trim()) {
