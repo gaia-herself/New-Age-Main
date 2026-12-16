@@ -240,14 +240,19 @@ module.exports = async function runPublisher(page) {
       const have = c.owned.reduce((n, r) => n + r.colours.length, 0);
       const cm = (t.counter || '').match(/^(\d+)\s*\/\s*(\d+)/);
       c.headerOwned = cm ? Number(cm[1]) : null;
-      c.checksumOk = c.headerOwned === have;
+      // CHANGED: the header does not count the free starter items every account gets, so the wardrobe may
+      // legitimately show MORE than the header. Only FEWER than the header means the read missed something.
+      c.checksumOk = c.headerOwned !== null && have >= c.headerOwned;
       await sleep(400);
       const L = await collectionListing(page, t.href);
       const byId = {}; L.items.forEach(i => { byId[i.id] = i; });
       c.owned.forEach(r => { const i = byId[r.itemId]; if (i) { r.price = i.price; r.currency = i.currency; } });
-      console.log(`📦 ${t.name}: owned colours found ${have}, header says ${c.headerOwned} -> ${c.checksumOk ? 'OK' : 'MISMATCH'}`);
+      // CHANGED: three outcomes in the log
+      const verdict = have === c.headerOwned ? 'OK'
+        : (c.checksumOk ? 'OK (header lower than owned, probably free starter items)' : 'MISMATCH (fewer found than the header says)');
+      console.log(`📦 ${t.name}: owned colours found ${have}, header says ${c.headerOwned} -> ${verdict}`);
       c.owned.forEach(r => console.log(`    item ${r.itemId} (category ${r.category}) colours ${r.colours.join('/')}`));
-      if (!c.checksumOk) out.errors.push(`collection ${t.id}: owned count does not match the header`);
+      if (!c.checksumOk) out.errors.push(`collection ${t.id}: fewer owned items found than the header says`);   // CHANGED
     } catch (e) { fail(`collection ${t.id}`, e); }
     out.collections.push(c);
   }
