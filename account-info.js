@@ -3,7 +3,7 @@
 
 const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
 let BASE = DEFAULT_BASE;                                // set per account at the start of the run
-const GRAPHQL_CONTEST_URL = 'https://ladygram.v3.g.ladypopular.com/graphql';   // CHANGED: the same address on every server
+const GRAPHQL_CONTEST_URL = 'https://ladygram.v3.g.ladypopular.com/graphql';   // the same address on every server
 const DIVIDER = '────────────────────────────────────────';
 
 const num = (v) => {
@@ -80,8 +80,7 @@ const domPlayerId = (html) => {
   return m ? m[1] : null;
 };
 
-// Active FLASHBACK event and collection from the header banners.
-// Live (non-flashback) events and collections are ignored.
+// Active FLASHBACK event and collection from the header banners (old fields, kept as they were).
 async function readFlashbacks(page, html) {
   const raw = await page.evaluate((html) => {
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -126,6 +125,59 @@ async function readFlashbacks(page, html) {
   };
 }
 
+// NEW: EVERY banner of the header (live and flashback, events and collections).
+// Returned as an OBJECT (not a list) so the log line has no [ ] that GitHub would mask.
+// Key: ev_L_577 = event, live, id 577 | co_F_434 = collection, flashback, id 434.
+// cell: events "time left | name", collections "time left | owned/total | name".
+// A failed read is only logged: it does not count as an error step.
+async function readBanners(page, html) {
+  let raw = null;
+  try {
+    raw = await page.evaluate((html) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const container = doc.querySelector('#header-events-container');
+      if (!container) return null;
+      return [...container.querySelectorAll('.header-event-banner, .header-collection-banner')].map(el => {
+        const typeClass = [...el.classList].find(c => c.startsWith('event-type-'));
+        const secs = Number(el.querySelector('.item-timeleft')?.getAttribute('data-time-left'));
+        const isCollection = el.classList.contains('header-collection-banner') ||
+                             el.getAttribute('data-entity_type') === 'collection';
+        return {
+          kind: isCollection ? 'co' : 'ev',
+          id: el.getAttribute('data-id'),
+          fb: el.getAttribute('data-is_flashback') === '1',
+          type: typeClass ? typeClass.replace('event-type-', '') : '',
+          name: (el.querySelector('.item-title')?.textContent || '').replace(/\s+/g, ' ').trim(),
+          progress: (el.querySelector('.all-rewards-button-label')?.textContent || '').replace(/\s+/g, ''),
+          seconds: Number.isFinite(secs) ? secs : null
+        };
+      });
+    }, html);
+  } catch (err) {
+    console.log(`⚠️ Banners: could not read them (${err.message}). None recorded.`);
+    return {};
+  }
+
+  if (!raw) {
+    console.log('⚠️ Banners: the header event list was not found on the page. None recorded.');
+    return {};
+  }
+
+  const out = {};
+  for (const b of raw) {
+    if (!b.id) continue;
+    const name = decodeEntities(b.name).replace(/\[/g, '(').replace(/\]/g, ')');   // GitHub masks [ ] in logs
+    const time = formatTimeLeft(b.seconds);
+    const cell = b.kind === 'co'
+      ? `${time} | ${b.progress || '-'} | ${name}`
+      : `${time} | ${name}`;
+    out[`${b.kind}_${b.fb ? 'F' : 'L'}_${b.id}`] = {
+      kind: b.kind, fb: b.fb ? 1 : 0, id: b.id, type: b.type, name, cell
+    };
+  }
+  return out;
+}
+
 async function getVipShopInfo(page) {
   const res = await page.request.get(`${BASE}/vip_shop.php?tab=dollars`, {
     headers: {
@@ -145,6 +197,7 @@ async function getVipShopInfo(page) {
   const chests = season.season_chests_data ?? {};
 
   const flashback = await readFlashbacks(page, html);
+  const banners = await readBanners(page, html);   // NEW
 
   return {
     currencies: {
@@ -165,7 +218,8 @@ async function getVipShopInfo(page) {
       playerId: domPlayerId(html),
       name: j.name ?? null
     },
-    flashback
+    flashback,
+    banners   // NEW
   };
 }
 
@@ -343,7 +397,7 @@ async function getContestInfo(page) {
   if (out.error) throw new Error(out.error);
 
   const d = out.json?.data;
-  // CHANGED: only fail when the reply has errors or BOTH contests are missing.
+  // Only fail when the reply has errors or BOTH contests are missing.
   // A missing one (null, e.g. a new account with no pageant entry yet) is left blank.
   if (out.json?.errors || !d || (!d.arenaContestInfo && !d.pageantContestInfo)) {
     throw new Error(`contest reply had no data: ${JSON.stringify(out.json).slice(0, 200)}`);
@@ -351,7 +405,7 @@ async function getContestInfo(page) {
 
   const map = (c) => c
     ? { wins: c.points, rank: c.position, league: c.league }
-    : { wins: '', rank: '', league: '' };   // CHANGED: blank instead of an error
+    : { wins: '', rank: '', league: '' };   // blank instead of an error
   return { arena: map(d.arenaContestInfo), pageant: map(d.pageantContestInfo) };
 }
 
@@ -371,7 +425,7 @@ async function getDollUrl(page, ladyId) {
   if (!res.ok()) throw new Error(`duels.php returned HTTP ${res.status()}`);
 
   const html = await res.text();
-  const re = /https:\\?\/\\?\/photos\.(?:static-)?ladypopular\.com\\?\/ldp3\\?\/photos\\?\/[A-Za-z0-9_-]+\\?\/lady\.(\d+)\.[A-Za-z0-9]+\.webp/g;   // CHANGED: also accepts photos.ladypopular.com (Russia)
+  const re = /https:\\?\/\\?\/photos\.(?:static-)?ladypopular\.com\\?\/ldp3\\?\/photos\\?\/[A-Za-z0-9_-]+\\?\/lady\.(\d+)\.[A-Za-z0-9]+\.webp/g;
 
   let first = null;
   let m;
@@ -387,12 +441,12 @@ module.exports = async function runAccountInfo(page) {
   console.log('📊 Collecting account info...');
 
   // use this account's server (set by mspc.js after login), .com if not set
-  BASE = process.env.LP_BASE || DEFAULT_BASE;   // CHANGED: the contest address is no longer set here
+  BASE = process.env.LP_BASE || DEFAULT_BASE;
 
   const payload = { collectedAt: new Date().toISOString() };
   const errors = [];
 
-  // Step 1: VIP shop page (also reads the flashback banners)
+  // Step 1: VIP shop page (also reads the flashback banners and ALL banners)
   try {
     Object.assign(payload, await getVipShopInfo(page));
   } catch (err) {
@@ -435,7 +489,7 @@ module.exports = async function runAccountInfo(page) {
   }
 
   // ---------- Human-readable log ----------
-  const { currencies: c, season: s, identity: id, popularity: p, guild: g, flashback: f, contest: k } = payload;
+  const { currencies: c, season: s, identity: id, popularity: p, guild: g, flashback: f, contest: k, banners: bn } = payload;
 
   console.log(DIVIDER);
   console.log('📋 ACCOUNT INFO');
@@ -474,16 +528,25 @@ module.exports = async function runAccountInfo(page) {
       `🕰️ Flashback event: ${f.event.name} (${f.event.timeLeft}) | collection: ${f.collection.name} (${f.collection.timeLeft})`
     );
   }
+  // NEW: one line per banner, in the same format the sheet cell will have
+  if (bn) {
+    const keys = Object.keys(bn);
+    console.log(`🗂️ Banners in the header: ${keys.length}`);
+    for (const key of keys) {
+      const b = bn[key];
+      console.log(`   ${b.fb ? 'FB  ' : 'Live'} ${b.kind === 'co' ? 'collection' : 'event     '} ${b.id}${b.type ? ` (${b.type})` : ''}: ${b.cell}`);
+    }
+  }
   if (k) {
     console.log(
       `⚔️ Arena: ${k.arena.league || '-'}, rank ${k.arena.rank || '-'}, wins ${k.arena.wins === '' ? '-' : k.arena.wins} | ` +
-      `👑 Pageant: ${k.pageant.league || '-'}, rank ${k.pageant.rank || '-'}, wins ${k.pageant.wins === '' ? '-' : k.pageant.wins}`   // CHANGED: blanks show as "-"
+      `👑 Pageant: ${k.pageant.league || '-'}, rank ${k.pageant.rank || '-'}, wins ${k.pageant.wins === '' ? '-' : k.pageant.wins}`
     );
   }
   console.log(`🧍 Doll: ${payload.dollUrl || 'none'}`);
 
   // ---------- Machine-readable line (for the Google Sheet parser) ----------
-  // errorCount is a plain number, so the line has no [ ] for GitHub to mask as ***
+  // errorCount is a plain number and banners is an object, so the line has no [ ] for GitHub to mask as ***
   payload.errorCount = errors.length;
   console.log(`LP_INFO_JSON ${JSON.stringify(payload)}`);
   console.log(DIVIDER);
