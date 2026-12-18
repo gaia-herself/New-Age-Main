@@ -6,7 +6,7 @@ module.exports = async function runEventProgress(page) {
 
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
-  const WINDOW_HOURS = 24;          // server hour 0 only
+  const WINDOW_HOURS = 1;          // server hour 0 only
   const CONCURRENCY = 4;
   const TYPES = ['teleport', 'blocks', 'memory', 'map', 'slot'];
   const t0 = Date.now();
