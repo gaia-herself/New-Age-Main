@@ -125,17 +125,31 @@ async function readFlashbacks(page, html) {
   };
 }
 
-// NEW: reads the zones of ONE teleport event (one read-only request, 60 s limit, no retry).
-// Returns a list of { owned, total, done } in the game's zone order.
-async function readTeleportZones(page, eventId) {
+// Reads the zones (or boxes) of ONE event with one read-only request (60 s limit, no retry).
+// kind = 'teleport' | 'maps' | 'slots'. Returns a list of { owned, total, done } in the game's order.
+async function readZoneProgress(page, kind, eventId) {
   if (!page.url().startsWith(BASE)) {
     await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   }
-  const query =
-    'query Teleport($eventId: Int!){teleport{EventInfo(eventId:$eventId){id ' +
-    'zones_info{id name is_completed total_rewards_count{total owned}}}}}';
 
-  const out = await page.evaluate(async ({ query, eventId, url }) => {
+  const QUERIES = {   // NEW: one trimmed query per event type
+    teleport: {
+      op: 'Teleport',
+      q: 'query Teleport($eventId: Int!){teleport{EventInfo(eventId:$eventId){id zones_info{id name is_completed total_rewards_count{total owned}}}}}'
+    },
+    maps: {
+      op: 'MapsEventData',
+      q: 'query MapsEventData($eventId: Int!){maps(eventId:$eventId){ZonesInfo{id name is_completed total_rewards_count{total owned}}}}'
+    },
+    slots: {
+      op: 'SlotEventData',
+      q: 'query SlotEventData($eventId: Int!){slot(eventId:$eventId){EventInfo(eventId:$eventId){id zones_info{id name total_rewards_count{total owned}}}}}'
+    }
+  };
+  const def = QUERIES[kind];
+  if (!def) throw new Error(`unknown event kind ${kind}`);
+
+  const out = await page.evaluate(async ({ query, op, eventId, url }) => {
     let token = null;
     for (const k of ['token', 'authToken', 'auth_token', 'jwt', 'access_token', 'accessToken']) {
       const v = localStorage.getItem(k);
@@ -148,7 +162,7 @@ async function readTeleportZones(page, eventId) {
     try {
       const res = await fetch(url, {
         method: 'POST', headers, credentials: 'same-origin', signal: controller.signal,
-        body: JSON.stringify({ operationName: 'Teleport', variables: { eventId: Number(eventId) }, query })
+        body: JSON.stringify({ operationName: op, variables: { eventId: Number(eventId) }, query })
       });
       const text = await res.text();
       try { return { json: JSON.parse(text), http: res.status }; }
@@ -158,12 +172,16 @@ async function readTeleportZones(page, eventId) {
     } finally {
       clearTimeout(timer);
     }
-  }, { query, eventId, url: `${BASE}/api/graphql/index.php` });
+  }, { query: def.q, op: def.op, eventId, url: `${BASE}/api/graphql/index.php` });
 
   if (out.error) throw new Error(out.error);
   if (out.json?.errors) throw new Error(JSON.stringify(out.json.errors).slice(0, 150));
-  const zones = out.json?.data?.teleport?.EventInfo?.zones_info;
-  if (!Array.isArray(zones) || zones.length === 0) throw new Error('no zones_info in the reply');
+
+  const d = out.json?.data;
+  const zones = kind === 'teleport' ? d?.teleport?.EventInfo?.zones_info
+              : kind === 'maps'     ? d?.maps?.ZonesInfo
+              :                       d?.slot?.EventInfo?.zones_info;
+  if (!Array.isArray(zones) || zones.length === 0) throw new Error('no zones in the reply');
 
   return zones.map(z => {
     const owned = Number(z.total_rewards_count?.owned);
@@ -173,42 +191,47 @@ async function readTeleportZones(page, eventId) {
   });
 }
 
-// Custom cell formats per EVENT TYPE (memory, teleport, blocks, maps, slots, calendar ...).
-// A type that is not listed here uses the default: just the time left.
+// Shared by memory, calendar and blocks: time left | owned/total, ⭐ when finished, ❌ when unreadable.
+function simpleProgressCell(label, b) {
+  const m = String(b.progress).match(/^(\d+)\/(\d+)$/);
+  if (!m) {
+    console.log(`⚠️ ${label} event ${b.id}: progress not readable (got "${b.progress}")`);
+    return `${b.time} | ❌`;
+  }
+  return Number(m[1]) >= Number(m[2]) && Number(m[2]) > 0
+    ? `${b.time} | ⭐`
+    : `${b.time} | ${b.progress}`;
+}
+
+// Shared by teleport, maps and slots: time left | zone-owned/total for zones with progress, ⭐ for finished zones.
+// Zone/box number = position in the game's list. Zones with zero progress are left out.
+// All done: one ⭐ per zone. No progress anywhere: "no progress yet". Read failed: ❌ + log warning.
+async function zoneProgressCell(label, kind, b) {
+  let zones;
+  try {
+    zones = await readZoneProgress(b.page, kind, b.id);
+  } catch (err) {
+    console.log(`⚠️ ${label} event ${b.id}: zones not readable (${err.message})`);
+    return `${b.time} | ❌`;
+  }
+  if (zones.every(z => z.done)) return `${b.time} | ${'⭐'.repeat(zones.length)}`;
+  const parts = [];
+  zones.forEach((z, i) => {
+    if (z.done) parts.push(`${i + 1}⭐`);
+    else if (z.owned > 0) parts.push(`${i + 1}-${z.owned}/${z.total}`);
+  });
+  return parts.length ? `${b.time} | ${parts.join(' | ')}` : `${b.time} | no progress yet`;
+}
+
+// Custom cell formats per EVENT TYPE. A type that is not listed here uses the default: just the time left.
 // Each entry is an async function that gets { time, progress, name, fb, id, page } and returns the cell text.
 const EVENT_FORMATS = {
-  // memory = time left | owned/total, or a star when everything is collected.
-  // If the progress cannot be read: time left | ❌ and a warning in the log.
-  memory: async (b) => {
-    const m = String(b.progress).match(/^(\d+)\/(\d+)$/);
-    if (!m) {
-      console.log(`⚠️ Memory event ${b.id}: progress not readable (got "${b.progress}")`);
-      return `${b.time} | ❌`;                                  // CHANGED: ❌ instead of text
-    }
-    return Number(m[1]) >= Number(m[2]) && Number(m[2]) > 0
-      ? `${b.time} | ⭐`
-      : `${b.time} | ${b.progress}`;
-  },
-
-  // NEW: teleport = time left | zone-owned/total for zones with progress, ⭐ for finished zones.
-  // Zone number = position in the game's zone list. Zones with zero progress are left out.
-  // All zones done: one ⭐ per zone. No progress anywhere: "no progress yet". Read failed: ❌.
-  teleport: async (b) => {
-    let zones;
-    try {
-      zones = await readTeleportZones(b.page, b.id);
-    } catch (err) {
-      console.log(`⚠️ Teleport event ${b.id}: zones not readable (${err.message})`);
-      return `${b.time} | ❌`;
-    }
-    if (zones.every(z => z.done)) return `${b.time} | ${'⭐'.repeat(zones.length)}`;
-    const parts = [];
-    zones.forEach((z, i) => {
-      if (z.done) parts.push(`${i + 1}⭐`);
-      else if (z.owned > 0) parts.push(`${i + 1}-${z.owned}/${z.total}`);
-    });
-    return parts.length ? `${b.time} | ${parts.join(' | ')}` : `${b.time} | no progress yet`;
-  }
+  memory:   async (b) => simpleProgressCell('Memory', b),
+  calendar: async (b) => simpleProgressCell('Calendar', b),
+  blocks:   async (b) => simpleProgressCell('Blocks', b),             // NEW
+  teleport: async (b) => zoneProgressCell('Teleport', 'teleport', b), // CHANGED: uses the shared helper
+  map:      async (b) => zoneProgressCell('Maps', 'maps', b),         // NEW (the banner class is event-type-map)
+  slot:     async (b) => zoneProgressCell('Slots', 'slots', b)        // NEW (the banner class is event-type-slot)
 };
 
 // EVERY banner of the header (live and flashback, events and collections).
@@ -260,7 +283,7 @@ async function readBanners(page, html) {
     } else {
       const custom = EVENT_FORMATS[b.type];                          // events use their type's format if there is one
       cell = custom
-        ? await custom({ time, progress: b.progress, name, fb: b.fb, id: b.id, page })   // CHANGED: awaited, page passed in
+        ? await custom({ time, progress: b.progress, name, fb: b.fb, id: b.id, page })
         : time;                                                      // default for every other event type = just the time left
     }
     out[`${b.kind}_${b.fb ? 'F' : 'L'}_${b.id}`] = {
