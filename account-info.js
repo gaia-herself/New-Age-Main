@@ -125,21 +125,89 @@ async function readFlashbacks(page, html) {
   };
 }
 
+// NEW: reads the zones of ONE teleport event (one read-only request, 60 s limit, no retry).
+// Returns a list of { owned, total, done } in the game's zone order.
+async function readTeleportZones(page, eventId) {
+  if (!page.url().startsWith(BASE)) {
+    await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  }
+  const query =
+    'query Teleport($eventId: Int!){teleport{EventInfo(eventId:$eventId){id ' +
+    'zones_info{id name is_completed total_rewards_count{total owned}}}}}';
+
+  const out = await page.evaluate(async ({ query, eventId, url }) => {
+    let token = null;
+    for (const k of ['token', 'authToken', 'auth_token', 'jwt', 'access_token', 'accessToken']) {
+      const v = localStorage.getItem(k);
+      if (v && v.length > 10) { token = v; break; }
+    }
+    const headers = { 'content-type': 'application/json', accept: 'application/graphql-response+json,application/json;q=0.9' };
+    if (token) headers.authorization = 'Bearer ' + token;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST', headers, credentials: 'same-origin', signal: controller.signal,
+        body: JSON.stringify({ operationName: 'Teleport', variables: { eventId: Number(eventId) }, query })
+      });
+      const text = await res.text();
+      try { return { json: JSON.parse(text), http: res.status }; }
+      catch (e) { return { error: `non-JSON reply (HTTP ${res.status})` }; }
+    } catch (e) {
+      return { error: `request failed: ${e.message}` };
+    } finally {
+      clearTimeout(timer);
+    }
+  }, { query, eventId, url: `${BASE}/api/graphql/index.php` });
+
+  if (out.error) throw new Error(out.error);
+  if (out.json?.errors) throw new Error(JSON.stringify(out.json.errors).slice(0, 150));
+  const zones = out.json?.data?.teleport?.EventInfo?.zones_info;
+  if (!Array.isArray(zones) || zones.length === 0) throw new Error('no zones_info in the reply');
+
+  return zones.map(z => {
+    const owned = Number(z.total_rewards_count?.owned);
+    const total = Number(z.total_rewards_count?.total);
+    if (!Number.isFinite(owned) || !Number.isFinite(total)) throw new Error('a zone has no readable progress');
+    return { owned, total, done: z.is_completed === true || (total > 0 && owned >= total) };
+  });
+}
+
 // Custom cell formats per EVENT TYPE (memory, teleport, blocks, maps, slots, calendar ...).
 // A type that is not listed here uses the default: just the time left.
-// Each entry is a function that gets { time, progress, name, fb, id } and returns the cell text.
+// Each entry is an async function that gets { time, progress, name, fb, id, page } and returns the cell text.
 const EVENT_FORMATS = {
-  // NEW: memory = time left | owned/total, or a star when everything is collected.
-  // If the progress cannot be read, the cell says so and the log shows a warning.
-  memory: (b) => {
+  // memory = time left | owned/total, or a star when everything is collected.
+  // If the progress cannot be read: time left | ❌ and a warning in the log.
+  memory: async (b) => {
     const m = String(b.progress).match(/^(\d+)\/(\d+)$/);
     if (!m) {
       console.log(`⚠️ Memory event ${b.id}: progress not readable (got "${b.progress}")`);
-      return `${b.time} | ❓ no progress`;
+      return `${b.time} | ❌`;                                  // CHANGED: ❌ instead of text
     }
     return Number(m[1]) >= Number(m[2]) && Number(m[2]) > 0
       ? `${b.time} | ⭐`
       : `${b.time} | ${b.progress}`;
+  },
+
+  // NEW: teleport = time left | zone-owned/total for zones with progress, ⭐ for finished zones.
+  // Zone number = position in the game's zone list. Zones with zero progress are left out.
+  // All zones done: one ⭐ per zone. No progress anywhere: "no progress yet". Read failed: ❌.
+  teleport: async (b) => {
+    let zones;
+    try {
+      zones = await readTeleportZones(b.page, b.id);
+    } catch (err) {
+      console.log(`⚠️ Teleport event ${b.id}: zones not readable (${err.message})`);
+      return `${b.time} | ❌`;
+    }
+    if (zones.every(z => z.done)) return `${b.time} | ${'⭐'.repeat(zones.length)}`;
+    const parts = [];
+    zones.forEach((z, i) => {
+      if (z.done) parts.push(`${i + 1}⭐`);
+      else if (z.owned > 0) parts.push(`${i + 1}-${z.owned}/${z.total}`);
+    });
+    return parts.length ? `${b.time} | ${parts.join(' | ')}` : `${b.time} | no progress yet`;
   }
 };
 
@@ -192,7 +260,7 @@ async function readBanners(page, html) {
     } else {
       const custom = EVENT_FORMATS[b.type];                          // events use their type's format if there is one
       cell = custom
-        ? custom({ time, progress: b.progress, name, fb: b.fb, id: b.id })   // CHANGED: raw progress (no dash), id passed for warnings
+        ? await custom({ time, progress: b.progress, name, fb: b.fb, id: b.id, page })   // CHANGED: awaited, page passed in
         : time;                                                      // default for every other event type = just the time left
     }
     out[`${b.kind}_${b.fb ? 'F' : 'L'}_${b.id}`] = {
