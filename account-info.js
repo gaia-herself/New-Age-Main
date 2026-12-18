@@ -125,18 +125,28 @@ async function readFlashbacks(page, html) {
   };
 }
 
-// NEW: custom cell formats per EVENT TYPE (memory, teleport, blocks, maps, slots, calendar ...).
+// Custom cell formats per EVENT TYPE (memory, teleport, blocks, maps, slots, calendar ...).
 // A type that is not listed here uses the default: just the time left.
-// Each entry is a function that gets { time, progress, name, fb } and returns the cell text.
-// Example for later:  memory: (b) => `${b.time} | ${b.progress}`,
+// Each entry is a function that gets { time, progress, name, fb, id } and returns the cell text.
 const EVENT_FORMATS = {
-  // empty for now: every event type uses the default
+  // NEW: memory = time left | owned/total, or a star when everything is collected.
+  // If the progress cannot be read, the cell says so and the log shows a warning.
+  memory: (b) => {
+    const m = String(b.progress).match(/^(\d+)\/(\d+)$/);
+    if (!m) {
+      console.log(`⚠️ Memory event ${b.id}: progress not readable (got "${b.progress}")`);
+      return `${b.time} | ❓ no progress`;
+    }
+    return Number(m[1]) >= Number(m[2]) && Number(m[2]) > 0
+      ? `${b.time} | ⭐`
+      : `${b.time} | ${b.progress}`;
+  }
 };
 
 // EVERY banner of the header (live and flashback, events and collections).
 // Returned as an OBJECT (not a list) so the log line has no [ ] that GitHub would mask.
 // Key: ev_L_577 = event, live, id 577 | co_F_434 = collection, flashback, id 434.
-// cell: events = just the time left (default), collections = "time left | owned/total".
+// cell: events = their type's format, or just the time left (default); collections = "time left | owned/total".
 // A failed read is only logged: it does not count as an error step.
 async function readBanners(page, html) {
   let raw = null;
@@ -180,10 +190,10 @@ async function readBanners(page, html) {
     if (b.kind === 'co') {
       cell = `${time} | ${b.progress || '-'}`;                       // collections: time left | owned/total
     } else {
-      const custom = EVENT_FORMATS[b.type];                          // CHANGED: events use their type's format if there is one
+      const custom = EVENT_FORMATS[b.type];                          // events use their type's format if there is one
       cell = custom
-        ? custom({ time, progress: b.progress || '-', name, fb: b.fb })
-        : time;                                                      // CHANGED: default for every event type = just the time left
+        ? custom({ time, progress: b.progress, name, fb: b.fb, id: b.id })   // CHANGED: raw progress (no dash), id passed for warnings
+        : time;                                                      // default for every other event type = just the time left
     }
     out[`${b.kind}_${b.fb ? 'F' : 'L'}_${b.id}`] = {
       kind: b.kind, fb: b.fb ? 1 : 0, id: b.id, type: b.type, name, cell
