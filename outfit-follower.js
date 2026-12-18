@@ -13,10 +13,12 @@
 // Otherwise the account keeps its own makeup.
 // OUTFIT_DRY_RUN=1 logs what it WOULD do without changing anything.
 // Console output: one line on success; the full log only when something is not a clean success.
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).
+// QUICK_CHECK=true (NEW): always uses the copy phase, and at the very end sends this account's live doll picture
+// to the board (Check tab), whatever the result was.
 
-const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
-let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
+let BASE = DEFAULT_BASE;                                // set per account at the start of the run
 const DEFAULT_NAMES = ['f1', 'f2', 'f3'];
 const EVENING_FROM_HOUR = 5;
 const DRY_RUN = process.env.OUTFIT_DRY_RUN === '1';
@@ -249,7 +251,7 @@ function makeupBody(entries) {
 const entryKey = (d) => `${Number(d.type)}:${Number(d.num)}:${Number(d.color)}:${d.size === undefined ? '' : Number(d.size)}`;
 const keysOf = (entries) => entries.map(entryKey).sort().join(',');
 // list of worn pieces as one comparable string
-const piecesKey = (list) => list.map(w => `${w.itemId}:${w.colour}`).sort().join(',');   // CHANGED (A)
+const piecesKey = (list) => list.map(w => `${w.itemId}:${w.colour}`).sort().join(',');
 
 // every item of one salon category (the category id is the item type), following the pages
 async function salonItems(page, type) {
@@ -327,7 +329,7 @@ async function dressFromBoard(page, clock) {
     return e;
   }) : [];
 
-  // CHANGED (A): already wearing exactly main's pieces, colours and makeup? Then nothing else to do.
+  // already wearing exactly main's pieces, colours and makeup? Then nothing else to do.
   let mine = null;
   try { mine = await readLook(page); }
   catch (e) { log(`ℹ️ Quick check of the current look failed (${e.message}). Doing the full check.`); }
@@ -345,7 +347,7 @@ async function dressFromBoard(page, clock) {
   // does this account own every piece? (event items are checked like any other piece)
   const cats = [...new Set(look.map(l => l.category))];
   const owned = {};
-  for (const cat of cats) { owned[cat] = await ownedRows(page, cat); }   // CHANGED (B): no pause after each category
+  for (const cat of cats) { owned[cat] = await ownedRows(page, cat); }
 
   // per piece: exact colour -> closest owned colour (if "Any colour") -> skip (if "Minor") -> drop the look
   const rows = [], missing = [], swaps = [], skipped = [];
@@ -377,7 +379,7 @@ async function dressFromBoard(page, clock) {
   }
   if (rows.length === 0) { log('⏭️ Every piece was skipped, so there is nothing to wear. Staying in the default outfit.'); return null; }
 
-  if (!mine) mine = await readLook(page);   // CHANGED (A): reuse the quick check's read
+  if (!mine) mine = await readLook(page);   // reuse the quick check's read
   if (!mine.appearance) { log('⚠️ Could not read this account\'s own makeup. Staying in the default outfit.'); return null; }
   const myEntries = appearanceEntries(mine.appearance);
 
@@ -449,12 +451,59 @@ async function dressFromBoard(page, clock) {
   return `✅ Outfit follower: ${noChange ? 'look already on' : 'look copied'} and confirmed (${rows.length} pieces${extra}), ${makeupNote}.`;
 }
 
+// ---------------------------------------------------------------- NEW: quick check, send the live doll picture
+// Reads this account's doll picture link from duels.php (what she wears right now) and sends it to the board.
+// Never throws: a problem here is only logged.
+async function sendDollPicture(page) {
+  try {
+    const nameRes = await page.request.get(`${BASE}/vip_shop.php?tab=dollars`, {
+      headers: { accept: 'text/html', 'accept-language': 'en-US,en;q=0.9', referer: `${BASE}/welcome.php` }
+    });
+    const pageHtml = await nameRes.text();
+    const lm = pageHtml.match(/var LADY_ID = '(\d+)'/);
+    const ladyId = lm ? lm[1] : null;
+    if (ladyId === MAIN_LADY_ID) return;   // main is not shown in the Check tab
+
+    const res = await page.request.get(`${BASE}/duels.php`, {
+      headers: { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'accept-language': 'en-US,en;q=0.9', referer: `${BASE}/welcome.php` }
+    });
+    if (!res.ok()) throw new Error(`duels.php returned HTTP ${res.status()}`);
+    const html = await res.text();
+    const re = /https:\\?\/\\?\/photos\.(?:static-)?ladypopular\.com\\?\/ldp3\\?\/photos\\?\/[A-Za-z0-9_-]+\\?\/lady\.(\d+)\.[A-Za-z0-9]+\.webp/g;
+    let doll = null, first = null, m;
+    while ((m = re.exec(html)) !== null) {
+      const url = m[0].replace(/\\/g, '');
+      if (ladyId && m[1] === String(ladyId)) { doll = url; break; }
+      if (!first) first = url;
+    }
+    doll = doll || first;
+    if (!doll) { console.log('⚠️ Quick check: no doll picture link found.'); return; }
+
+    const account = process.env.LP_ACCOUNT_NAME || '';
+    if (!account) { console.log('⚠️ Quick check: account name is not known. Nothing sent.'); return; }
+
+    const out = await fetch(process.env.BOARD_URL, {
+      method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ password: process.env.BOARD_PASSWORD, action: 'report', account, doll })
+    });
+    const text = await out.text();
+    let j; try { j = JSON.parse(text); } catch (e) { throw new Error(`board gave non-JSON (HTTP ${out.status}): ${text.slice(0, 120)}`); }
+    if (!j.ok) throw new Error(`board said: ${j.error}`);
+    console.log(`📸 Quick check: doll picture sent for ${account}.`);
+  } catch (e) {
+    console.log(`⚠️ Quick check: doll picture not sent (${e.message}).`);
+  }
+}
+
 // ---------------------------------------------------------------- entry point
 module.exports = async function runOutfitFollower(page) {
-  // NEW: use this account's server (set by mspc.js after login), .com if not set
-  BASE = process.env.LP_BASE || DEFAULT_BASE;                                             // NEW
-  HEADERS.referer = `${BASE}/wardrobe.php?wardrobetype=lady&archive=0&category_id%5B0%5D=9`; // NEW
-  SALON_HEADERS.referer = `${BASE}/beauty_salon.php`;                                     // NEW
+  // use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;
+  HEADERS.referer = `${BASE}/wardrobe.php?wardrobetype=lady&archive=0&category_id%5B0%5D=9`;
+  SALON_HEADERS.referer = `${BASE}/beauty_salon.php`;
+
+  const QUICK = String(process.env.QUICK_CHECK || '').toLowerCase() === 'true';   // NEW
 
   buf = [];
   try {
@@ -463,8 +512,8 @@ module.exports = async function runOutfitFollower(page) {
     if (clock.seconds === null) { log('❌ Could not read the server time. Doing nothing; the look stays as it is.'); finish(null); return; }
     log(`🕒 Server time: ${pad(Math.floor(clock.seconds / 3600))}:${pad(Math.floor((clock.seconds % 3600) / 60))}`);
     let summary;
-    if (clock.seconds >= EVENING_FROM_HOUR * 3600) {
-      log(`🌆 Copy phase (from ${pad(EVENING_FROM_HOUR)}:00 server time): looking for a look to copy.`);
+    if (QUICK || clock.seconds >= EVENING_FROM_HOUR * 3600) {   // CHANGED (quick): quick mode always copies
+      log(`🌆 Copy phase${QUICK ? ' (quick check)' : ` (from ${pad(EVENING_FROM_HOUR)}:00 server time)`}: looking for a look to copy.`);
       summary = await dressFromBoard(page, clock);
     } else {
       log(`🌅 Default phase (before ${pad(EVENING_FROM_HOUR)}:00 server time): reverting to the default outfit.`);
@@ -474,5 +523,7 @@ module.exports = async function runOutfitFollower(page) {
   } catch (e) {
     flush();            // show everything that happened before the error
     throw e;            // the launcher prints the ❌ line
+  } finally {
+    if (QUICK) await sendDollPicture(page);   // NEW: runs whatever happened above
   }
 };
