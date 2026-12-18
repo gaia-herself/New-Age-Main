@@ -3,17 +3,18 @@
 // Find live memory event → use up free flips → free Start → play with Phase 1 and 2
 // Every flip is a request (no clicks). Tile positions in the logs count from 1.
 // Placeholder (decoration) tiles are read from the page and are NEVER flipped.
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).
+// CHANGED: a FINISHED board no longer needs 0 free flips for the free Start (cooldown 0 is enough).
 // ================================================================
 
-const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
-let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
-let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;      // CHANGED
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
+let BASE = DEFAULT_BASE;
+let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
 // ---------------------------- SETTINGS ----------------------------
 const BANNER_IS_FLASHBACK = '';   // '' = live event | '1' = flashback event (use '1' ONLY for testing)
 const MIN_EMERALDS = 15;           // needs MORE than this to start playing and for every paid flip
-const WAIT_LIMIT_SECONDS = 120;    // wait for the free Start only when it is this close (5 minutes)
+const WAIT_LIMIT_SECONDS = 120;    // wait for the free Start only when it is this close
 const AFTER_START_WAIT_MS = 3000;  // time for the board to finish shuffling after Start
 const REQUEST_TIMEOUT_MS = 60000;  // wait this long for every reply, never retry
 
@@ -130,9 +131,9 @@ const RESET_BOARD_MUTATION = `mutation EventMemoryResetBoardMutation($eventId: I
 
 module.exports = async function runMemoryLive(page) {
 
-  // NEW: use this account's server (set by mspc.js after login), .com if not set
-  BASE = process.env.LP_BASE || DEFAULT_BASE;      // NEW
-  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;   // NEW
+  // use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;
+  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
   const log = (...a) => console.log(...a);
   const sleep = (ms) => page.waitForTimeout(ms);
@@ -322,8 +323,25 @@ module.exports = async function runMemoryLive(page) {
 
   // ---------------------------- STEP: free Start ----------------------------
   async function startNewBoard() {
-    const ready = (st) => !!st.zone && st.allowed === true && st.cooldown === 0 && st.zone.freeTries === 0;
-    const why = (st) => `reset allowed=${st.allowed}, cooldown=${st.cooldown}s, free flips left=${st.zone ? st.zone.freeTries : 'n/a'}`;
+
+    // NEW: true when every REAL tile (placeholders excluded) of the board we are on is opened.
+    // Only counts for the same board (same zone id) that was read at the start of this run.
+    const boardFinished = (st) => {
+      if (!st.zone || !Array.isArray(st.zone.map)) return false;
+      if (st.zone.id !== zoneId) return false;
+      const real = realIndexes();
+      if (real.length === 0) return false;
+      return real.every(i => {
+        const row = st.zone.map[Math.floor(i / cols)];
+        return !!row && !!row[i % cols] && row[i % cols].is_opened === true;
+      });
+    };
+
+    // CHANGED: free flips must be 0 OR the board must already be finished. Cooldown must still be exactly 0.
+    const ready = (st) => !!st.zone && st.allowed === true && st.cooldown === 0 &&
+                          (st.zone.freeTries === 0 || boardFinished(st));
+    // CHANGED: the log also shows whether the board counted as finished
+    const why = (st) => `reset allowed=${st.allowed}, cooldown=${st.cooldown}s, free flips left=${st.zone ? st.zone.freeTries : 'n/a'}, board finished=${boardFinished(st)}`;
 
     let s = await readState();
     if (!ready(s)) {
@@ -486,7 +504,7 @@ module.exports = async function runMemoryLive(page) {
     if (openedNow < real.length) await useUpFreeFlips();
     else log('ℹ️ The current board is already finished.');
 
-    // 5) free Start (waits when it is 5 minutes away or less)
+    // 5) free Start (waits when it is 2 minutes away or less)
     const started = await startNewBoard();
     if (!started) return;
 
