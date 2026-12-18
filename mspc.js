@@ -25,6 +25,7 @@ const runCalendarEvent = require('./calendar-event.js');
 const runOutfitFollower = require('./outfit-follower.js'); //reverting back
 const runSmallTasks = require('./small-tasks.js');
 const runOneTask = require('./one-task.js'); // NEW
+const runEventProgress = require('./event-progress.js');
 
 
 
@@ -115,6 +116,7 @@ const scripts = [
   /*{ name: 'Pet Training', fn: runPetTraining, alwaysRun: false },
   { name: 'Gifts Flashback', fn: runGifts, alwaysRun: false },
   { name: 'Battle Pass Chests', fn: runBattlePassChests, alwaysRun: false }, //opens chests */
+  { name: 'Event Progress', fn: runEventProgress, alwaysRun: true },
   { name: 'Account Info', fn: runAccountInfo, alwaysRun: true, skipWhenExtra: true },
 
 ];
