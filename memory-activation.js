@@ -3,12 +3,13 @@
 // Detect / activate (from YOUR list, free only) → use up free flips → free Start → Phase 1 and 2
 // Every flip is a request (no clicks). Tile positions in the logs count from 1.
 // Placeholder (decoration) tiles are read from the page and are NEVER flipped.
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).
+// CHANGED: a FINISHED board no longer needs 0 free flips for the free Start (cooldown 0 is enough).
 // ================================================================
 
-const DEFAULT_BASE = 'https://v3.g.ladypopular.com';   // NEW
-let BASE = DEFAULT_BASE;                                // CHANGED: set per account at the start of the run
-let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;      // CHANGED
+const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
+let BASE = DEFAULT_BASE;
+let GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
 // ---------------------------- SETTINGS ----------------------------
 // ⭐ YOUR MEMORY PRIORITY LIST (best first). Events not on this list are NEVER activated.
@@ -133,9 +134,9 @@ const RESET_BOARD_MUTATION = `mutation EventMemoryResetBoardMutation($eventId: I
 
 module.exports = async function runMemoryActivation(page) {
 
-  // NEW: use this account's server (set by mspc.js after login), .com if not set
-  BASE = process.env.LP_BASE || DEFAULT_BASE;      // NEW
-  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;   // NEW
+  // use this account's server (set by mspc.js after login), .com if not set
+  BASE = process.env.LP_BASE || DEFAULT_BASE;
+  GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
   const log = (...a) => console.log(...a);
   const sleep = (ms) => page.waitForTimeout(ms);
@@ -325,8 +326,25 @@ module.exports = async function runMemoryActivation(page) {
 
   // ---------------------------- STEP: free Start ----------------------------
   async function startNewBoard() {
-    const ready = (st) => !!st.zone && st.allowed === true && st.cooldown === 0 && st.zone.freeTries === 0;
-    const why = (st) => `reset allowed=${st.allowed}, cooldown=${st.cooldown}s, free flips left=${st.zone ? st.zone.freeTries : 'n/a'}`;
+
+    // NEW: true when every REAL tile (placeholders excluded) of the board we are on is opened.
+    // Only counts for the same board (same zone id) that was read at the start of this run.
+    const boardFinished = (st) => {
+      if (!st.zone || !Array.isArray(st.zone.map)) return false;
+      if (st.zone.id !== zoneId) return false;
+      const real = realIndexes();
+      if (real.length === 0) return false;
+      return real.every(i => {
+        const row = st.zone.map[Math.floor(i / cols)];
+        return !!row && !!row[i % cols] && row[i % cols].is_opened === true;
+      });
+    };
+
+    // CHANGED: free flips must be 0 OR the board must already be finished. Cooldown must still be exactly 0.
+    const ready = (st) => !!st.zone && st.allowed === true && st.cooldown === 0 &&
+                          (st.zone.freeTries === 0 || boardFinished(st));
+    // CHANGED: the log also shows whether the board counted as finished
+    const why = (st) => `reset allowed=${st.allowed}, cooldown=${st.cooldown}s, free flips left=${st.zone ? st.zone.freeTries : 'n/a'}, board finished=${boardFinished(st)}`;
 
     let s = await readState();
     if (!ready(s)) {
@@ -443,11 +461,11 @@ module.exports = async function runMemoryActivation(page) {
   // ---------------------------- STEP: activate a whitelisted memory flashback (free only) ----------------------------
   async function activateFromList() {
     // read ALL pages of the memory event list
-    const all = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
+    const all = await page.evaluate(async (base) => {
       const out = [];
       let offset = 0;
       for (let i = 0; i < 30; i++) {
-        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+        const response = await fetch(`${base}/ajax/events.php`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
           body: new URLSearchParams({
@@ -467,7 +485,7 @@ module.exports = async function runMemoryActivation(page) {
         await new Promise(r => setTimeout(r, 500));
       }
       return out;
-    }, BASE);   // CHANGED
+    }, BASE);
 
     // only events that can be activated AND are a free activation
     const activatable = new Map();
@@ -490,15 +508,15 @@ module.exports = async function runMemoryActivation(page) {
 
     for (const cand of candidates.slice(0, MAX_PRIORITY_ATTEMPTS)) {
       log(`🎯 Activating memory event: ${cand.title} (ID ${cand.id}) | number ${cand.order} in your list`);
-      const resp = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
-        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+      const resp = await page.evaluate(async ({ id, base }) => {
+        const response = await fetch(`${base}/ajax/events.php`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
           body: new URLSearchParams({ type: 'activateEvent', event_id: String(id) }),
           credentials: 'same-origin'
         });
         return await response.json();
-      }, { id: cand.id, base: BASE });   // CHANGED
+      }, { id: cand.id, base: BASE });
 
       if (resp?.status === 1) {
         log(`✅ Memory flashback activated: ${cand.title}`);
