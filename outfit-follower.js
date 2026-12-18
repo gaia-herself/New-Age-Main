@@ -14,8 +14,9 @@
 // OUTFIT_DRY_RUN=1 logs what it WOULD do without changing anything.
 // Console output: one line on success; the full log only when something is not a clean success.
 // Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).
-// QUICK_CHECK=true (NEW): always uses the copy phase, and at the very end sends this account's live doll picture
+// QUICK_CHECK=true: always uses the copy phase, and at the very end sends this account's live doll picture
 // to the board (Check tab), whatever the result was.
+// NEW: the picture is sent together with a short note about the result (shown when you hover the cell).
 
 const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
 let BASE = DEFAULT_BASE;                                // set per account at the start of the run
@@ -98,6 +99,15 @@ function flush() { buf.forEach(l => console.log(l)); buf = []; }
 function finish(successSummary) {
   if (successSummary && !DRY_RUN) { console.log(successSummary); buf = []; }
   else flush();
+}
+
+// NEW: the short note sent with the doll picture. Success summary, or the last "reason" line of the log.
+function buildNote(summary) {
+  if (summary) return summary.replace(/^✅ Outfit follower: /, 'OK: ');
+  for (let i = buf.length - 1; i >= 0; i--) {
+    if (/^(⏭️|ℹ️|⚠️|❌)/.test(buf[i])) return buf[i];
+  }
+  return 'no result';
 }
 
 const HEADERS = {
@@ -451,10 +461,10 @@ async function dressFromBoard(page, clock) {
   return `✅ Outfit follower: ${noChange ? 'look already on' : 'look copied'} and confirmed (${rows.length} pieces${extra}), ${makeupNote}.`;
 }
 
-// ---------------------------------------------------------------- NEW: quick check, send the live doll picture
-// Reads this account's doll picture link from duels.php (what she wears right now) and sends it to the board.
-// Never throws: a problem here is only logged.
-async function sendDollPicture(page) {
+// ---------------------------------------------------------------- quick check, send the live doll picture
+// Reads this account's doll picture link from duels.php (what she wears right now) and sends it to the board
+// together with a short note about the result. Never throws: a problem here is only logged.
+async function sendDollPicture(page, note) {   // CHANGED: note added
   try {
     const nameRes = await page.request.get(`${BASE}/vip_shop.php?tab=dollars`, {
       headers: { accept: 'text/html', 'accept-language': 'en-US,en;q=0.9', referer: `${BASE}/welcome.php` }
@@ -485,7 +495,7 @@ async function sendDollPicture(page) {
 
     const out = await fetch(process.env.BOARD_URL, {
       method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ password: process.env.BOARD_PASSWORD, action: 'report', account, doll })
+      body: JSON.stringify({ password: process.env.BOARD_PASSWORD, action: 'report', account, doll, note: String(note || '').slice(0, 600) })   // CHANGED: note
     });
     const text = await out.text();
     let j; try { j = JSON.parse(text); } catch (e) { throw new Error(`board gave non-JSON (HTTP ${out.status}): ${text.slice(0, 120)}`); }
@@ -503,27 +513,30 @@ module.exports = async function runOutfitFollower(page) {
   HEADERS.referer = `${BASE}/wardrobe.php?wardrobetype=lady&archive=0&category_id%5B0%5D=9`;
   SALON_HEADERS.referer = `${BASE}/beauty_salon.php`;
 
-  const QUICK = String(process.env.QUICK_CHECK || '').toLowerCase() === 'true';   // NEW
+  const QUICK = String(process.env.QUICK_CHECK || '').toLowerCase() === 'true';
+  let note = 'no result';   // NEW
 
   buf = [];
   try {
     log(DRY_RUN ? '👗 Outfit follower (DRY RUN)' : '👗 Outfit follower');
     const clock = await getClock(page);
-    if (clock.seconds === null) { log('❌ Could not read the server time. Doing nothing; the look stays as it is.'); finish(null); return; }
+    if (clock.seconds === null) { log('❌ Could not read the server time. Doing nothing; the look stays as it is.'); note = buildNote(null); finish(null); return; }   // CHANGED: note
     log(`🕒 Server time: ${pad(Math.floor(clock.seconds / 3600))}:${pad(Math.floor((clock.seconds % 3600) / 60))}`);
     let summary;
-    if (QUICK || clock.seconds >= EVENING_FROM_HOUR * 3600) {   // CHANGED (quick): quick mode always copies
+    if (QUICK || clock.seconds >= EVENING_FROM_HOUR * 3600) {
       log(`🌆 Copy phase${QUICK ? ' (quick check)' : ` (from ${pad(EVENING_FROM_HOUR)}:00 server time)`}: looking for a look to copy.`);
       summary = await dressFromBoard(page, clock);
     } else {
       log(`🌅 Default phase (before ${pad(EVENING_FROM_HOUR)}:00 server time): reverting to the default outfit.`);
       summary = await revertToDefault(page);
     }
+    note = buildNote(summary);   // NEW: before finish() clears the log
     finish(summary);
   } catch (e) {
+    note = 'ERROR: ' + e.message;   // NEW
     flush();            // show everything that happened before the error
     throw e;            // the launcher prints the ❌ line
   } finally {
-    if (QUICK) await sendDollPicture(page);   // NEW: runs whatever happened above
+    if (QUICK) await sendDollPicture(page, note);   // CHANGED: note passed
   }
 };
