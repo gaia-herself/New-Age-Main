@@ -125,10 +125,18 @@ async function readFlashbacks(page, html) {
   };
 }
 
+// NEW: custom cell formats per EVENT TYPE (memory, teleport, blocks, maps, slots, calendar ...).
+// A type that is not listed here uses the default: just the time left.
+// Each entry is a function that gets { time, progress, name, fb } and returns the cell text.
+// Example for later:  memory: (b) => `${b.time} | ${b.progress}`,
+const EVENT_FORMATS = {
+  // empty for now: every event type uses the default
+};
+
 // EVERY banner of the header (live and flashback, events and collections).
 // Returned as an OBJECT (not a list) so the log line has no [ ] that GitHub would mask.
 // Key: ev_L_577 = event, live, id 577 | co_F_434 = collection, flashback, id 434.
-// cell: events "time left | name", collections "time left | owned/total".
+// cell: events = just the time left (default), collections = "time left | owned/total".
 // A failed read is only logged: it does not count as an error step.
 async function readBanners(page, html) {
   let raw = null;
@@ -168,9 +176,15 @@ async function readBanners(page, html) {
     if (!b.id) continue;
     const name = decodeEntities(b.name).replace(/\[/g, '(').replace(/\]/g, ')');   // GitHub masks [ ] in logs
     const time = formatTimeLeft(b.seconds);
-    const cell = b.kind === 'co'
-      ? `${time} | ${b.progress || '-'}`    // CHANGED: no name, the column heading already has it
-      : `${time} | ${name}`;                // events unchanged for now
+    let cell;
+    if (b.kind === 'co') {
+      cell = `${time} | ${b.progress || '-'}`;                       // collections: time left | owned/total
+    } else {
+      const custom = EVENT_FORMATS[b.type];                          // CHANGED: events use their type's format if there is one
+      cell = custom
+        ? custom({ time, progress: b.progress || '-', name, fb: b.fb })
+        : time;                                                      // CHANGED: default for every event type = just the time left
+    }
     out[`${b.kind}_${b.fb ? 'F' : 'L'}_${b.id}`] = {
       kind: b.kind, fb: b.fb ? 1 : 0, id: b.id, type: b.type, name, cell
     };
