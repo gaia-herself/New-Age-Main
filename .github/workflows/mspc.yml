@@ -18,6 +18,11 @@ on:
         required: false
         default: ''
         type: string
+      quick_check:                                   # NEW
+        description: 'Quick outfit check: only Outfit Buyer + Follower, then send the doll picture. true / false'   # NEW
+        required: false                              # NEW
+        default: 'false'                             # NEW
+        type: string                                 # NEW
 
 jobs:
   run-mspc:
@@ -74,8 +79,9 @@ jobs:
           RUN_EXTRA: ${{ github.event.inputs.run_extra || 'false' }}
           MAPS_CONFIG: ${{ github.event.inputs.maps_config || '' }}
           SLOTS_CONFIG: ${{ github.event.inputs.slots_config || '' }}
+          QUICK_CHECK: ${{ github.event.inputs.quick_check || 'false' }}   # NEW
           BOARD_PUBLISH: 1
-          MAIN_LADY_ID: 8884227                                                 # NEW: 1-International is the main
+          MAIN_LADY_ID: 8884227                                                 # 1-International is the main
 
       - name: 🖼️ Upload error screenshots if failed
         if: failure()
