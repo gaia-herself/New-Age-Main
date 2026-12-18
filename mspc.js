@@ -76,6 +76,11 @@ function gameBase() {
 const RUN_EXTRA =
   String(process.env.RUN_EXTRA || 'false').toLowerCase() === 'true';
 
+// NEW: quick check mode. Only Outfit Buyer and Outfit Follower run,
+// then the follower sends the live doll picture to the board (Check tab).
+const QUICK_CHECK =
+  String(process.env.QUICK_CHECK || 'false').toLowerCase() === 'true';
+
 const COMMON_TICKET_RESERVE = process.env.TICKET_RESERVE;
 const EXTRA_TICKET_RESERVE = '0';
 
@@ -119,6 +124,12 @@ const scripts = [
   { name: 'Event Progress', fn: runEventProgress, alwaysRun: true },
   { name: 'Account Info', fn: runAccountInfo, alwaysRun: true, skipWhenExtra: true },
 
+];
+
+// NEW: the short list used in quick check mode
+const quickScripts = [
+  { name: 'Outfit Buyer', fn: runOutfitBuyer, alwaysRun: true },
+  { name: 'Outfit Follower', fn: runOutfitFollower, alwaysRun: true }
 ];
 
 
@@ -602,6 +613,8 @@ async function logout(page, account) {
     `🌙 Extra tasks this run: ${RUN_EXTRA ? 'YES' : 'NO'}`
   );
 
+  console.log(`⚡ Quick check mode: ${QUICK_CHECK ? 'YES' : 'NO'}`);   // NEW
+
 
 
   // ==============================================================
@@ -636,6 +649,7 @@ async function logout(page, account) {
 
 
     delete process.env.LP_BASE;   // never carry one account's server into the next
+    process.env.LP_ACCOUNT_NAME = account.name;   // NEW: the follower needs it for the quick check
 
 
 
@@ -683,41 +697,58 @@ async function logout(page, account) {
 
 
 
-      // ----------------------------------------------------------
-      // 🎁 DAILY REWARD
-      // ----------------------------------------------------------
+      if (QUICK_CHECK) {
 
-      await collectDailyReward(page);
+        // ----------------------------------------------------------
+        // ⚡ QUICK CHECK (NEW): language, then Outfit Buyer + Outfit Follower only.
+        // The follower sends the live doll picture at its very end.
+        // ----------------------------------------------------------
 
+        await setEnglish(page);
 
+        console.log("⚡ Quick check: Outfit Buyer and Outfit Follower only");
 
-      // ----------------------------------------------------------
-      // 🇬🇧 LANGUAGE (NEW)
-      // ----------------------------------------------------------
+        await runAllScripts(page, quickScripts);
 
-      await setEnglish(page);   // NEW
+      } else {
 
+        // ----------------------------------------------------------
+        // 🎁 DAILY REWARD
+        // ----------------------------------------------------------
 
-
-      // ----------------------------------------------------------
-      // ☀️ PHASE 1: COMMON SCRIPTS
-      // ----------------------------------------------------------
-
-      setTicketReserve(COMMON_TICKET_RESERVE);
-
-      console.log("☀️ Phase 1: common tasks");
-
-      await runAllScripts(page, scripts);
+        await collectDailyReward(page);
 
 
 
-      // ----------------------------------------------------------
-      // 🌙 PHASE 2: EXTRA SCRIPTS (only when run_extra = true)
-      // ----------------------------------------------------------
+        // ----------------------------------------------------------
+        // 🇬🇧 LANGUAGE (NEW)
+        // ----------------------------------------------------------
 
-      if (RUN_EXTRA) {
+        await setEnglish(page);   // NEW
 
-        await runExtraPhase(page);
+
+
+        // ----------------------------------------------------------
+        // ☀️ PHASE 1: COMMON SCRIPTS
+        // ----------------------------------------------------------
+
+        setTicketReserve(COMMON_TICKET_RESERVE);
+
+        console.log("☀️ Phase 1: common tasks");
+
+        await runAllScripts(page, scripts);
+
+
+
+        // ----------------------------------------------------------
+        // 🌙 PHASE 2: EXTRA SCRIPTS (only when run_extra = true)
+        // ----------------------------------------------------------
+
+        if (RUN_EXTRA) {
+
+          await runExtraPhase(page);
+
+        }
 
       }
 
