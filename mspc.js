@@ -26,6 +26,7 @@ const runOutfitFollower = require('./outfit-follower.js'); //reverting back
 const runSmallTasks = require('./small-tasks.js');
 const runOneTask = require('./one-task.js'); // NEW
 const runEventProgress = require('./event-progress.js');
+const runLG = require('./LG.js');
 
 
 
@@ -123,6 +124,7 @@ const scripts = [
   { name: 'Battle Pass Chests', fn: runBattlePassChests, alwaysRun: false }, //opens chests */
   { name: 'Event Progress', fn: runEventProgress, alwaysRun: true },
   { name: 'Account Info', fn: runAccountInfo, alwaysRun: true, skipWhenExtra: true },
+  { name: 'Ladygram', fn: runLG, alwaysRun: true },
 
 ];
 
