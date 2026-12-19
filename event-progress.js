@@ -8,7 +8,7 @@ module.exports = async function runEventProgress(page) {
   const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
   const WINDOW_HOURS = 1;          // server hour 0 only
   const CONCURRENCY = 4;
-  const TYPES = ['teleport', 'blocks', 'memory', 'map', 'slot'];
+  const TYPES = ['teleport', 'blocks', 'memory', 'map', 'slot', 'solitaire'];   // CHANGED: solitaire added
   const t0 = Date.now();
 
   // ---- window check: server hour from the page clock (var currentTime, CET)
@@ -47,10 +47,11 @@ module.exports = async function runEventProgress(page) {
     };
 
     const Q = {
-      teleport: ['Teleport', 'query Teleport($eventId: Int!){teleport{EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
-      map:      ['MapsEventData', 'query MapsEventData($eventId: Int!){maps(eventId:$eventId){ZonesInfo{id total_rewards_count{total owned}}}}'],
-      slot:     ['SlotEventData', 'query SlotEventData($eventId: Int!){slot(eventId:$eventId){EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
-      memory:   ['MemoryEventData', 'query MemoryEventData($eventId: Int!){memory(eventId:$eventId){EventInfo{id total_rewards_count{total owned} zone_info{id rewards{regular{id owned_amount} collectible{id owned_amount}}}}}}']
+      teleport:  ['Teleport', 'query Teleport($eventId: Int!){teleport{EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
+      map:       ['MapsEventData', 'query MapsEventData($eventId: Int!){maps(eventId:$eventId){ZonesInfo{id total_rewards_count{total owned}}}}'],
+      slot:      ['SlotEventData', 'query SlotEventData($eventId: Int!){slot(eventId:$eventId){EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
+      solitaire: ['Solitaire', 'query Solitaire($eventId: Int!){solitaire{EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],   // NEW
+      memory:    ['MemoryEventData', 'query MemoryEventData($eventId: Int!){memory(eventId:$eventId){EventInfo{id total_rewards_count{total owned} zone_info{id rewards{regular{id owned_amount} collectible{id owned_amount}}}}}}']
     };
 
     const pairs = z => (z || []).map(x => [Number(x.total_rewards_count && x.total_rewards_count.owned), Number(x.total_rewards_count && x.total_rewards_count.total)]);
@@ -62,6 +63,7 @@ module.exports = async function runEventProgress(page) {
       if (type === 'teleport') return pairs(d.teleport.EventInfo.zones_info);
       if (type === 'map') return pairs(d.maps.ZonesInfo);
       if (type === 'slot') return pairs(d.slot.EventInfo.zones_info);
+      if (type === 'solitaire') return pairs(d.solitaire.EventInfo.zones_info);   // NEW
       // memory: games + ribbons added together
       const info = d.memory.EventInfo;
       const rw = (info.zone_info && info.zone_info.rewards) || {};
