@@ -126,13 +126,13 @@ async function readFlashbacks(page, html) {
 }
 
 // Reads the zones (or boxes) of ONE event with one read-only request (60 s limit, no retry).
-// kind = 'teleport' | 'maps' | 'slots'. Returns a list of { owned, total, done } in the game's order.
+// kind = 'teleport' | 'maps' | 'slots' | 'solitaire'. Returns a list of { owned, total, done } in the game's order.
 async function readZoneProgress(page, kind, eventId) {
   if (!page.url().startsWith(BASE)) {
     await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   }
 
-  const QUERIES = {   // NEW: one trimmed query per event type
+  const QUERIES = {   // one trimmed query per event type
     teleport: {
       op: 'Teleport',
       q: 'query Teleport($eventId: Int!){teleport{EventInfo(eventId:$eventId){id zones_info{id name is_completed total_rewards_count{total owned}}}}}'
@@ -144,6 +144,10 @@ async function readZoneProgress(page, kind, eventId) {
     slots: {
       op: 'SlotEventData',
       q: 'query SlotEventData($eventId: Int!){slot(eventId:$eventId){EventInfo(eventId:$eventId){id zones_info{id name total_rewards_count{total owned}}}}}'
+    },
+    solitaire: {   // NEW: same query that worked in the console test
+      op: 'Solitaire',
+      q: 'query Solitaire($eventId: Int!){solitaire{EventInfo(eventId:$eventId){id zones_info{id name is_completed total_rewards_count{total owned}}}}}'
     }
   };
   const def = QUERIES[kind];
@@ -178,9 +182,10 @@ async function readZoneProgress(page, kind, eventId) {
   if (out.json?.errors) throw new Error(JSON.stringify(out.json.errors).slice(0, 150));
 
   const d = out.json?.data;
-  const zones = kind === 'teleport' ? d?.teleport?.EventInfo?.zones_info
-              : kind === 'maps'     ? d?.maps?.ZonesInfo
-              :                       d?.slot?.EventInfo?.zones_info;
+  const zones = kind === 'teleport'  ? d?.teleport?.EventInfo?.zones_info
+              : kind === 'maps'      ? d?.maps?.ZonesInfo
+              : kind === 'solitaire' ? d?.solitaire?.EventInfo?.zones_info   // NEW
+              :                        d?.slot?.EventInfo?.zones_info;
   if (!Array.isArray(zones) || zones.length === 0) throw new Error('no zones in the reply');
 
   return zones.map(z => {
@@ -203,7 +208,7 @@ function simpleProgressCell(label, b) {
     : `${b.time} | ${b.progress}`;
 }
 
-// Shared by teleport, maps and slots: time left | zone-owned/total for zones with progress, ⭐ for finished zones.
+// Shared by teleport, maps, slots and solitaire: time left | zone-owned/total for zones with progress, ⭐ for finished zones.
 // Zone/box number = position in the game's list. Zones with zero progress are left out.
 // All done: one ⭐ per zone. No progress anywhere: "no progress yet". Read failed: ❌ + log warning.
 async function zoneProgressCell(label, kind, b) {
@@ -226,12 +231,13 @@ async function zoneProgressCell(label, kind, b) {
 // Custom cell formats per EVENT TYPE. A type that is not listed here uses the default: just the time left.
 // Each entry is an async function that gets { time, progress, name, fb, id, page } and returns the cell text.
 const EVENT_FORMATS = {
-  memory:   async (b) => simpleProgressCell('Memory', b),
-  calendar: async (b) => simpleProgressCell('Calendar', b),
-  blocks:   async (b) => simpleProgressCell('Blocks', b),             // NEW
-  teleport: async (b) => zoneProgressCell('Teleport', 'teleport', b), // CHANGED: uses the shared helper
-  map:      async (b) => zoneProgressCell('Maps', 'maps', b),         // NEW (the banner class is event-type-map)
-  slot:     async (b) => zoneProgressCell('Slots', 'slots', b)        // NEW (the banner class is event-type-slot)
+  memory:    async (b) => simpleProgressCell('Memory', b),
+  calendar:  async (b) => simpleProgressCell('Calendar', b),
+  blocks:    async (b) => simpleProgressCell('Blocks', b),
+  teleport:  async (b) => zoneProgressCell('Teleport', 'teleport', b),
+  map:       async (b) => zoneProgressCell('Maps', 'maps', b),               // the banner class is event-type-map
+  slot:      async (b) => zoneProgressCell('Slots', 'slots', b),             // the banner class is event-type-slot
+  solitaire: async (b) => zoneProgressCell('Solitaire', 'solitaire', b)      // NEW (the banner class is event-type-solitaire)
 };
 
 // EVERY banner of the header (live and flashback, events and collections).
