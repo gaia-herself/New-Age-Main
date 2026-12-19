@@ -27,6 +27,7 @@ const runSmallTasks = require('./small-tasks.js');
 const runOneTask = require('./one-task.js'); // NEW
 const runEventProgress = require('./event-progress.js');
 const runLG = require('./LG.js');
+const runSolitaire = require('./solitaire-activation.js');
 
 
 
@@ -116,6 +117,7 @@ const scripts = [
   { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
   { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: false },
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
+  { name: 'Solitaire', fn: runSolitaire, alwaysRun: true },
   { name: 'Small Tasks', fn: runSmallTasks, alwaysRun: true },
 
   
