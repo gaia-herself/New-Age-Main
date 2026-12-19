@@ -6,6 +6,7 @@
 // When the number of ladies you follow reaches FOLLOW_CAP (2000), UNFOLLOW_RANDOM_AT_CAP (500)
 // random ladies from your following list are unfollowed, then the run carries on.
 // The log is a short summary only (likes, follows, unfollows, following now, followers).
+// CHANGED: an "Already Liked" reply no longer stops the run, and a post is never liked twice in one run.
 // ================================================================
 
 module.exports = async function runLG(page) {
@@ -80,15 +81,16 @@ module.exports = async function runLG(page) {
   if (!LIKE && !FOLLOW && !UNFOLLOW) { log('ℹ️ Ladygram: everything is switched off.'); return; }
 
   const stats = { scanned: 0, liked: 0, commented: 0, followed: 0, unfollowed: 0, purged: 0, purges: 0,
-    profileLiked: 0, commentRefused: 0 };
+    profileLiked: 0, commentRefused: 0, alreadyLiked: 0 };
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
   const unfollowServerSet = new Set(UNFOLLOW_SERVERS.map(s => String(s).toLowerCase()));
+  const likedIds = new Set();   // CHANGED: post ids already liked (before or during this run), never liked twice
   let commentBlockedUntil = 0;
   let lastComment = -1;
   let profileVisitsOff = false;
   let followingNow = null;     // last known following count, for the summary
-  let followersNow = null;     // CHANGED: how many ladies follow you, for the summary
+  let followersNow = null;     // how many ladies follow you, for the summary
   let stoppedBy = '';          // error text, shown in the summary
   const t0 = Date.now();
 
@@ -140,7 +142,7 @@ module.exports = async function runLG(page) {
     }
 
     // ---------- queries ----------
-    const Q_PROFILE = 'query GetProfile($id: Int!) { userById(id: $id) { id countFollowing countFollowers } }';   // CHANGED: also asks countFollowers
+    const Q_PROFILE = 'query GetProfile($id: Int!) { userById(id: $id) { id countFollowing countFollowers } }';
     const Q_FOLLOWING = 'query GetFollowing($id: Int!, $first: Int!, $page: Int!) { userById(id: $id) { id following(first: $first, page: $page) { paginatorInfo { hasMorePages } data { id lady_name lady_level game_id } } } }';
     const Q_FEED = 'query GetDiscoveryFeed($count: Int, $cacheIndex: Int) { me { id feedDiscovery(count: $count, cacheIndex: $cacheIndex) { id type content { ... on Post { id user { id game_id lady_id lady_name lady_level isFollowedByMe isBlocked } contents { type body } myReactions { id type } } } } } }';
     const Q_PROFILE_POSTS = 'query GetProfilePosts($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id posts(page: $page, first: $first) { data { id myReactions { id type } contents(types: [1, 2]) { id type body } } } } }';
@@ -151,7 +153,7 @@ module.exports = async function runLG(page) {
 
     const getFollowingCount = async () => {
       const d = await gql('GetProfile', Q_PROFILE, { id: myId });
-      followersNow = Number(d.userById.countFollowers);   // CHANGED: remember the followers count too
+      followersNow = Number(d.userById.countFollowers);
       return Number(d.userById.countFollowing);
     };
 
@@ -186,6 +188,27 @@ module.exports = async function runLG(page) {
       }
       stats.purges++;
       return await getFollowingCount();
+    }
+
+    // CHANGED: one safe like. Returns true only if a NEW like was made.
+    // A post already liked (earlier in this run, or the game says "Already Liked") is skipped, never an error.
+    async function likeOnce(postId) {
+      const key = String(postId);
+      if (likedIds.has(key)) return false;
+      try {
+        const ld = await gql('LikePost', Q_LIKE, { id: Number(postId) });
+        const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
+        if (!ok) throw new Error('Like on post ' + postId + ' did not register. Stopping so nothing gets toggled.');
+        likedIds.add(key);
+        return true;
+      } catch (e) {
+        if (String(e.message).includes('Already Liked')) {
+          likedIds.add(key);
+          stats.alreadyLiked++;
+          return false;
+        }
+        throw e;   // any other problem still stops the run
+      }
     }
 
     // shared comment step. Returns true if a comment was posted.
@@ -226,12 +249,11 @@ module.exports = async function runLG(page) {
       posts = posts.slice(0, PROFILE_POSTS_PER_LADY);
       for (const p of posts) {
         if (!p || !p.id || !Array.isArray(p.myReactions)) continue;   // unknown like state: never touch it
-        if (p.myReactions.length > 0) continue;
-        const ld = await gql('LikePost', Q_LIKE, { id: Number(p.id) });
-        const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
-        if (!ok) throw new Error('Like on profile post ' + p.id + ' did not register. Stopping so nothing gets toggled.');
-        stats.profileLiked++;
-        await tryComment(p.id);
+        if (p.myReactions.length > 0) { likedIds.add(String(p.id)); continue; }   // CHANGED: remember it
+        if (await likeOnce(p.id)) {                                               // CHANGED
+          stats.profileLiked++;
+          await tryComment(p.id);
+        }
       }
     }
 
@@ -275,6 +297,7 @@ module.exports = async function runLG(page) {
           if (!c || !c.id || !Array.isArray(c.myReactions) || !c.user) continue;   // not a post
           if (seen.has(c.id)) continue;
           seen.add(c.id); fresh++; stats.scanned++;
+          if (c.myReactions.length > 0) likedIds.add(String(c.id));   // CHANGED: remember posts you already liked
 
           const u = c.user;
           const mine = Number(u.id) === myId;
@@ -290,11 +313,10 @@ module.exports = async function runLG(page) {
 
           // like
           if (LIKE && !mine && stats.liked < MAX_LIKES && c.myReactions.length === 0) {
-            const ld = await gql('LikePost', Q_LIKE, { id: Number(c.id) });
-            const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
-            if (!ok) throw new Error('Like on post ' + c.id + ' did not register. Stopping so nothing gets toggled.');
-            stats.liked++;
-            await tryComment(c.id);
+            if (await likeOnce(c.id)) {      // CHANGED
+              stats.liked++;
+              await tryComment(c.id);
+            }
           }
 
           // follow (random clean-up when the cap is reached), then visit her profile
@@ -335,7 +357,7 @@ module.exports = async function runLG(page) {
   // one short summary instead of the long log
   const secs = Math.round((Date.now() - t0) / 1000);
   if (stats.scanned || stats.followed || stats.unfollowed || stoppedBy || followingNow !== null) {
-    log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | follows ${stats.followed} | unfollows ${stats.unfollowed} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);   // CHANGED
+    log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | follows ${stats.followed} | unfollows ${stats.unfollowed} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
     if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
   }
 };
