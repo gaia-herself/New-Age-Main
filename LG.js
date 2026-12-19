@@ -7,6 +7,7 @@
 // random ladies from your following list are unfollowed, then the run carries on.
 // The log is a short summary only (likes, follows, unfollows, following now, followers).
 // CHANGED: an "Already Liked" reply no longer stops the run, and a post is never liked twice in one run.
+// CHANGED: the run stops by itself after MAX_RUN_SECONDS (default 180 = 3 minutes).
 // ================================================================
 
 module.exports = async function runLG(page) {
@@ -22,6 +23,7 @@ module.exports = async function runLG(page) {
   const UNFOLLOW = false;  // Unfollow ladies by the rules in section 4. Can't be on together with FOLLOW.
 
   // ---------- 2) LIMITS AND SPEED ----------
+  const MAX_RUN_SECONDS = 180;  // CHANGED: stop the whole run after this many seconds. 0 = no time limit.
   const MAX_POSTS   = 200;   // Feed posts to LOOK at per run.
   const MAX_LIKES   = 200;   // Stop liking FEED posts after this many (profile likes are not counted).
   const MAX_FOLLOWS = 200;   // Stop following after this many per run.
@@ -92,7 +94,14 @@ module.exports = async function runLG(page) {
   let followingNow = null;     // last known following count, for the summary
   let followersNow = null;     // how many ladies follow you, for the summary
   let stoppedBy = '';          // error text, shown in the summary
+  let timedOut = false;        // CHANGED: true when the time limit ended the run
   const t0 = Date.now();
+
+  // CHANGED: true when the run has used up its time. Checked before every request batch.
+  const timeUp = () => {
+    if (MAX_RUN_SECONDS > 0 && Date.now() - t0 >= MAX_RUN_SECONDS * 1000) { timedOut = true; return true; }
+    return false;
+  };
 
   try {
 
@@ -160,6 +169,7 @@ module.exports = async function runLG(page) {
     async function readFollowingList() {
       const list = [];
       for (let p = 1; p <= 300; p++) {
+        if (timeUp()) break;   // CHANGED
         const d = await gql('GetFollowing', Q_FOLLOWING, { id: myId, first: 15, page: p });
         const f = d.userById.following;
         f.data.forEach(u => list.push(u));
@@ -183,6 +193,7 @@ module.exports = async function runLG(page) {
         [list[i], list[j]] = [list[j], list[i]];
       }
       for (const u of list.slice(0, n)) {
+        if (timeUp()) break;   // CHANGED: the clean-up carries on in the next run
         await unfollowOne(u);
         stats.purged++; stats.unfollowed++;
       }
@@ -237,6 +248,7 @@ module.exports = async function runLG(page) {
     // right after a new follow: like (and comment on) her newest posts that you haven't liked yet
     async function visitProfilePosts(u) {
       if (!LIKE || profileVisitsOff || PROFILE_POSTS_PER_LADY <= 0) return;
+      if (timeUp()) return;   // CHANGED
       let posts;
       try {
         const d = await gql('GetProfilePosts', Q_PROFILE_POSTS, { id: Number(u.id), page: 1, first: PROFILE_POSTS_PER_LADY });
@@ -248,6 +260,7 @@ module.exports = async function runLG(page) {
       }
       posts = posts.slice(0, PROFILE_POSTS_PER_LADY);
       for (const p of posts) {
+        if (timeUp()) return;   // CHANGED
         if (!p || !p.id || !Array.isArray(p.myReactions)) continue;   // unknown like state: never touch it
         if (p.myReactions.length > 0) { likedIds.add(String(p.id)); continue; }   // CHANGED: remember it
         if (await likeOnce(p.id)) {                                               // CHANGED
@@ -275,6 +288,7 @@ module.exports = async function runLG(page) {
         return true;
       };
       for (const u of list.filter(matches)) {
+        if (timeUp()) break;   // CHANGED
         await unfollowOne(u);
         stats.unfollowed++; followingCount--; followingNow = followingCount;
       }
@@ -286,13 +300,14 @@ module.exports = async function runLG(page) {
       const followedNow = new Set();
       let cacheIndex = 1, emptyBatches = 0, finished = false;
 
-      while (!finished && stats.scanned < MAX_POSTS) {
+      while (!finished && stats.scanned < MAX_POSTS && !timeUp()) {   // CHANGED
         const d = await gql('GetDiscoveryFeed', Q_FEED, { count: FEED_BATCH, cacheIndex });
         const items = (d.me && d.me.feedDiscovery) || [];
         if (!items.length) break;
 
         let fresh = 0;
         for (const it of items) {
+          if (timeUp()) { finished = true; break; }   // CHANGED
           const c = it && it.content;
           if (!c || !c.id || !Array.isArray(c.myReactions) || !c.user) continue;   // not a post
           if (seen.has(c.id)) continue;
@@ -358,6 +373,7 @@ module.exports = async function runLG(page) {
   const secs = Math.round((Date.now() - t0) / 1000);
   if (stats.scanned || stats.followed || stats.unfollowed || stoppedBy || followingNow !== null) {
     log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | follows ${stats.followed} | unfollows ${stats.unfollowed} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
+    if (timedOut) log(`⏱️ Ladygram stopped by the time limit (${MAX_RUN_SECONDS}s). The next run carries on.`);   // CHANGED
     if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
   }
 };
