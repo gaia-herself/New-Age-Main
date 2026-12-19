@@ -32,7 +32,7 @@ module.exports = async function runSolitaireEvent(page) {
     // 542,
   ];
   const ACTIVATE_OTHERS = false;
-  const RESET_ENABLED = false;
+  const RESET_ENABLED = true;
 
   const MAX_OPENS_PER_RUN = 3;      // safety: free opens per event per run
   const MAX_TAKES_PER_RUN = 80;     // safety: takes per event per run
