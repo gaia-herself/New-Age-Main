@@ -17,20 +17,25 @@
 // unfinished priority zone otherwise, click random cells until the tries run
 // out or the zone is 100% (owned = total). When every priority zone is done:
 // flashback -> deactivate (frees the slot), live -> just log.
+// NEW: after a deactivation the whole list is gone through ONCE more from the top
+// (second pass), so the best event on the list takes the freed slot right away.
+// The second pass never deactivates anything, so it cannot loop.
 //
 // Diamond safety: no unlock request is ever sent. A click is only sent when
 // tries >= 1, emeralds >= 2 and the game's next-click price is exactly
 // 2 emeralds (no diamonds, no dollars). Any unexpected reply stops the run.
 //
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),   // NEW
-// https://v3.g.ladypopular.com if it is not set.                                          // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),
+// https://v3.g.ladypopular.com if it is not set.
 // ================================================================
 
 module.exports = async function runMapsEvent(page) {
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
-  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
+
+  let deactivatedSomething = false;   // NEW: set when a flashback was deactivated in this run
 
 
   // ==============================================================
@@ -424,7 +429,7 @@ module.exports = async function runMapsEvent(page) {
 
   async function readHeader() {
 
-    await page.goto(`${BASE}/guild.php`, {   // CHANGED
+    await page.goto(`${BASE}/guild.php`, {
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -665,7 +670,7 @@ module.exports = async function runMapsEvent(page) {
   // 🏁 ALL PRIORITY ZONES DONE
   // ==============================================================
 
-  async function finishEvent(eventId, state) {
+  async function finishEvent(eventId, state, allowDeact) {   // CHANGED: allowDeact added
 
     console.log('✅ All priority zones of this event are done.');
 
@@ -676,6 +681,12 @@ module.exports = async function runMapsEvent(page) {
 
     if (state.ev.can_be_deactivated !== true) {
       console.log('ℹ️ The game says this flashback cannot be deactivated. Moving on.');
+      return;
+    }
+
+    // NEW: the second pass never deactivates (so it can never loop). The next run takes care of it.
+    if (!allowDeact) {
+      console.log('ℹ️ Second pass: not deactivating now. The next run will do it.');
       return;
     }
 
@@ -701,6 +712,8 @@ module.exports = async function runMapsEvent(page) {
       throw new Error(`Deactivate failed. Status=${m && m.status}, message=${m && m.message}`);
     }
 
+    deactivatedSomething = true;   // NEW
+
     const header = await readHeader();
     const stillThere = header.banners.some(b => b.id === eventId);
 
@@ -715,11 +728,11 @@ module.exports = async function runMapsEvent(page) {
   // 🎮 PLAY ONE EVENT
   // ==============================================================
 
-  async function playEvent(entry) {
+  async function playEvent(entry, allowDeact) {   // CHANGED: allowDeact added
 
     const eventId = entry.id;
 
-    await page.goto(`${BASE}/events/map.php?event_id=${eventId}`, {   // CHANGED
+    await page.goto(`${BASE}/events/map.php?event_id=${eventId}`, {
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -783,7 +796,7 @@ module.exports = async function runMapsEvent(page) {
       const pending = info.filter(x => x.c.owned < x.c.total);
 
       if (pending.length === 0) {
-        await finishEvent(eventId, state);
+        await finishEvent(eventId, state, allowDeact);   // CHANGED
         return;
       }
 
@@ -947,7 +960,7 @@ module.exports = async function runMapsEvent(page) {
     }
 
     // ---- read the whole map events list (all pages) and find this event
-    const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
+    const allEvents = await page.evaluate(async (base) => {
 
       const out = [];
       let offset = 0;
@@ -961,7 +974,7 @@ module.exports = async function runMapsEvent(page) {
 
         try {
 
-          const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+          const response = await fetch(`${base}/ajax/events.php`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/x-www-form-urlencoded',
@@ -1004,7 +1017,7 @@ module.exports = async function runMapsEvent(page) {
 
       return out;
 
-    }, BASE);   // CHANGED
+    }, BASE);
 
     const ev = allEvents.find(e => Number(e.id) === eventId);
 
@@ -1026,14 +1039,14 @@ module.exports = async function runMapsEvent(page) {
 
     console.log(`🎯 Activating flashback "${ev.title}" (${eventId}). Diamonds before: ${before.credits}`);
 
-    const act = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
+    const act = await page.evaluate(async ({ id, base }) => {
 
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
 
       try {
 
-        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+        const response = await fetch(`${base}/ajax/events.php`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -1050,7 +1063,7 @@ module.exports = async function runMapsEvent(page) {
         clearTimeout(timer);
       }
 
-    }, { id: eventId, base: BASE });   // CHANGED
+    }, { id: eventId, base: BASE });
 
     if (!act || act.status !== 1) {
       console.log(`❌ Activation refused. Status=${act && act.status}. Skipping this event.`);
@@ -1083,53 +1096,67 @@ module.exports = async function runMapsEvent(page) {
 
   console.log(`🗺️ Maps: ${config.length} event(s) in the list: ${config.map(e => e.id).join(', ')}`);
 
-  for (const entry of config) {
+  // NEW: the loop over the list is now a function, so it can run a second time
+  async function pass(allowDeact) {
 
-    console.log(DIVIDER);
-    console.log(`🗺️ Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | zone numbers: ${entry.zones.join(',')}`);
+    for (const entry of config) {
 
-    const header = await readHeader();
-    const banner = header.banners.find(b => b.id === entry.id);
+      console.log(DIVIDER);
+      console.log(`🗺️ Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | zone numbers: ${entry.zones.join(',')}`);
 
-    if (banner) {
+      const header = await readHeader();
+      const banner = header.banners.find(b => b.id === entry.id);
 
-      if (banner.type !== 'map') {
-        console.log(`⏭️ Event ${entry.id} is a "${banner.type}" event, not a maps event. Skipping.`);
+      if (banner) {
+
+        if (banner.type !== 'map') {
+          console.log(`⏭️ Event ${entry.id} is a "${banner.type}" event, not a maps event. Skipping.`);
+          continue;
+        }
+
+        console.log(
+          banner.isFb
+            ? `📺 "${banner.title}" is an active flashback. Playing it.`
+            : `📺 "${banner.title}" is a live event. Playing it.`
+        );
+
+        await playEvent(entry, allowDeact);   // CHANGED
+        continue;
+
+      }
+
+      // not in the header: neither live nor an active flashback
+      const anyFb = header.banners.some(b => b.isFb);
+
+      if (anyFb) {
+        console.log('⏭️ Not live, not active, and another flashback is already in the slot. Skipping (no activation).');
         continue;
       }
 
-      console.log(
-        banner.isFb
-          ? `📺 "${banner.title}" is an active flashback. Playing it.`
-          : `📺 "${banner.title}" is a live event. Playing it.`
-      );
+      if (!header.emptyEventSlot) {
+        console.log('⏭️ Not live and no empty flashback event slot is showing. Skipping (no activation).');
+        continue;
+      }
 
-      await playEvent(entry);
-      continue;
+      console.log('🔎 Not live and not active, and the event slot is empty. Checking if it can be activated...');
+
+      const activated = await tryActivate(entry);
+
+      if (!activated) continue;
+
+      await playEvent(entry, allowDeact);   // CHANGED
 
     }
 
-    // not in the header: neither live nor an active flashback
-    const anyFb = header.banners.some(b => b.isFb);
+  }
 
-    if (anyFb) {
-      console.log('⏭️ Not live, not active, and another flashback is already in the slot. Skipping (no activation).');
-      continue;
-    }
+  await pass(true);   // NEW
 
-    if (!header.emptyEventSlot) {
-      console.log('⏭️ Not live and no empty flashback event slot is showing. Skipping (no activation).');
-      continue;
-    }
-
-    console.log('🔎 Not live and not active, and the event slot is empty. Checking if it can be activated...');
-
-    const activated = await tryActivate(entry);
-
-    if (!activated) continue;
-
-    await playEvent(entry);
-
+  // NEW: a flashback was deactivated, so go through the list once more from the top (no more deactivations)
+  if (deactivatedSomething) {
+    console.log(DIVIDER);
+    console.log('🔁 A flashback was deactivated. Second pass, so the freed slot can be used (no more deactivations).');
+    await pass(false);
   }
 
   console.log(DIVIDER);
