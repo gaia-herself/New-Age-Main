@@ -24,6 +24,11 @@
 // Nothing more to get: no zone active, next entry not free, flashback ends
 // before that entry returns -> deactivated (so the slot is freed).
 // Shapes: the page drawing wins, the table is only the backup.
+// Strategy A (CHANGED): stray stars are grouped into piles (touching stars, diagonals included).
+//   A pile is one shape. Two piles count as one shape only if a pending shape can really cover both.
+//   A pile with only one possible position is finished first. Otherwise the click that splits the
+//   possible positions most evenly (whatever the answer) is played. A pile with no possible position
+//   is skipped, never waited on. Strategy B starts only when no stray stars remain (or all piles are stuck).
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -474,7 +479,9 @@ module.exports = async function runFMagEvent(page) {
     }
 
     // ---- placements / strategies
-    function placements(base) {
+    // ignoreStrays = true (NEW): every position where the shape fits on closed / stray cells, without the
+    // old rule "must cover all strays". Strategy A works per pile and checks that itself.
+    function placements(base, ignoreStrays) {   // CHANGED: ignoreStrays added
       const res = [], seen = new Set(), Rn = R(), Cn = C();
       const strays = []; grid.forEach((row, r) => row.forEach((_, c) => { if (isP(r, c)) strays.push(r * Cn + c); }));
       for (const sh of rotations(base)) {
@@ -483,7 +490,7 @@ module.exports = async function runFMagEvent(page) {
           const abs = sh.map(([a, b]) => [r0 + a, c0 + b]);
           if (!abs.every(([r, c]) => closed(r, c) || isP(r, c))) continue;
           const idx = abs.map(([r, c]) => r * Cn + c);
-          if (!strays.every(s => idx.includes(s))) continue;
+          if (!ignoreStrays && !strays.every(s => idx.includes(s))) continue;   // CHANGED
           const k = idx.slice().sort((x, y) => x - y).join(',');
           if (seen.has(k)) continue; seen.add(k); res.push(idx);
         }
@@ -492,18 +499,108 @@ module.exports = async function runFMagEvent(page) {
     }
     const pendingFigs = () => [...new Set(items.filter(i => !i.owned && shapes[i.fig]).map(i => i.fig))];
 
+    // NEW: stray stars that touch (8 directions) form one pile. Shapes never touch, so a pile is one shape.
+    function strayClusters() {
+      const Rn = R(), Cn = C(), seenC = new Set(), out = [];
+      for (let r = 0; r < Rn; r++) for (let c = 0; c < Cn; c++) {
+        const i0 = r * Cn + c;
+        if (!isP(r, c) || seenC.has(i0)) continue;
+        const stack = [[r, c]], cells = [];
+        seenC.add(i0);
+        while (stack.length) {
+          const [a, b] = stack.pop(); cells.push(a * Cn + b);
+          for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) {
+            if (!da && !db) continue;
+            const aa = a + da, bb = b + db;
+            if (aa < 0 || aa >= Rn || bb < 0 || bb >= Cn) continue;
+            const ii = aa * Cn + bb;
+            if (seenC.has(ii) || !isP(aa, bb)) continue;
+            seenC.add(ii); stack.push([aa, bb]);
+          }
+        }
+        out.push(cells);
+      }
+      return out;
+    }
+
+    // NEW: a placement is valid when every pile is either fully covered by it, or not covered at all
+    // AND not touching it (two different shapes never touch).
+    function placementValid(p, clusters) {
+      const Cn = C(), Rn = R(), pset = new Set(p);
+      for (const cl of clusters) {
+        let any = false, all = true;
+        for (const i of cl) { if (pset.has(i)) any = true; else all = false; }
+        if (any && !all) return false;
+        if (!any) {
+          const cset = new Set(cl);
+          for (const i of p) {
+            const r = Math.floor(i / Cn), c = i % Cn;
+            for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) {
+              if (!da && !db) continue;
+              const rr = r + da, cc = c + db;
+              if (rr < 0 || rr >= Rn || cc < 0 || cc >= Cn) continue;
+              if (cset.has(rr * Cn + cc)) return false;
+            }
+          }
+        }
+      }
+      return true;
+    }
+
     function pickClick() {
       const Rn = R(), Cn = C(), figs = pendingFigs();
       const strays = []; grid.forEach((row, r) => row.forEach((_, c) => { if (isP(r, c)) strays.push([r, c]); }));
-      if (strays.length) {   // strategy A
-        const score = new Map(), alive = [];
-        for (const f of figs) { const pl = placements(shapes[f]); if (pl.length) alive.push(f); pl.forEach(p => new Set(p).forEach(i => score.set(i, (score.get(i) || 0) + 1))); }
-        const cand = new Set();
-        strays.forEach(([r, c]) => [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr, dc]) => { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < Rn && cc >= 0 && cc < Cn && closed(rr, cc)) cand.add(rr * Cn + cc); }));
-        let best = -1, bs = -1;
-        for (const i of cand) { const s = score.get(i) || 0; if (s > bs) { bs = s; best = i; } }
-        if (best < 0) return null;
-        return { strategy: 'A', idx: best, note: `strays ${strays.length}, shapes possible ${alive.join(',')}, through cell ${bs}` };
+      if (strays.length) {   // strategy A (CHANGED: per pile, most informative click)
+        const clusters = strayClusters();
+        const all = [];
+        for (const f of figs) for (const p of placements(shapes[f], true)) if (placementValid(p, clusters)) all.push({ f, p, set: new Set(p) });
+
+        // NEW: every pile with the valid placements that cover it completely
+        const piles = clusters.map(cl => ({ cl, clSet: new Set(cl), opts: all.filter(x => cl.every(i => x.set.has(i))) }));
+        const live = piles.filter(x => x.opts.length > 0);   // a pile with no option is stuck: skipped, never waited on
+        const stuck = piles.length - live.length;
+        const closedOf = x => x.p.filter(i => closed(Math.floor(i / Cn), i % Cn));
+        const nearPile = (pile, i) => { const r = Math.floor(i / Cn), c = i % Cn; return [[1,0],[-1,0],[0,1],[0,-1]].some(([dr, dc]) => { const rr = r + dr, cc = c + dc; return rr >= 0 && rr < Rn && cc >= 0 && cc < Cn && pile.clSet.has(rr * Cn + cc); }); };
+
+        if (live.length) {
+          // NEW rule 3: a pile with exactly one possible position is finished first (fewest missing squares first)
+          let sure = null;
+          for (const pile of live) {
+            if (pile.opts.length !== 1) continue;
+            const cc = closedOf(pile.opts[0]);
+            if (cc.length && (!sure || cc.length < sure.cc.length)) sure = { pile, cc };
+          }
+          if (sure) {
+            const idx = sure.cc.find(i => nearPile(sure.pile, i)) !== undefined ? sure.cc.find(i => nearPile(sure.pile, i)) : sure.cc[0];
+            return { strategy: 'A', idx, note: `piles ${piles.length} (stuck ${stuck}), pile of ${sure.pile.cl.length} star(s) has ONE possible position, ${sure.cc.length} square(s) missing, finishing it` };
+          }
+
+          // NEW rules 4-6: for every square that could be a star, count the options that die if it is a star
+          // and if it is empty. The best square splits the options most evenly (min of the two kills is highest).
+          let best = null;
+          for (const pile of live) {
+            const cells = new Set();
+            pile.opts.forEach(x => closedOf(x).forEach(i => cells.add(i)));
+            for (const i of cells) {
+              const a = pile.opts.filter(x => x.set.has(i)).length;   // options that stay if it is a star
+              const b = pile.opts.length - a;                         // options that stay if it is empty
+              const sc = Math.min(a, b);                              // kills if empty = a, kills if star = b
+              const n = nearPile(pile, i) ? 1 : 0;
+              if (!best || sc > best.sc || (sc === best.sc && (a > best.a || (a === best.a && n > best.n)))) {
+                best = { idx: i, sc, a, b, n, pile };
+              }
+            }
+          }
+          if (best) {
+            const alive = [...new Set(best.pile.opts.map(x => x.f))].join(',');
+            return { strategy: 'A', idx: best.idx, note: `piles ${piles.length} (stuck ${stuck}), pile of ${best.pile.cl.length} star(s), options ${best.pile.opts.length}, kills if star ${best.b} / if empty ${best.a}, shapes possible ${alive}` };
+          }
+        }
+
+        // fallback (old behaviour): click a closed cell next to a stray; if there is none, strategy B takes over
+        const cand2 = [];
+        strays.forEach(([r, c]) => [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr, dc]) => { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < Rn && cc >= 0 && cc < Cn && closed(rr, cc)) cand2.push(rr * Cn + cc); }));
+        if (cand2.length) return { strategy: 'A', idx: cand2[0], note: `piles ${piles.length} (stuck ${stuck}), no consistent placement found, clicking next to a stray` };
       }
       const order = figs.slice().sort((a, b) => arm(shapes[b]) - arm(shapes[a]) || shapes[b].length - shapes[a].length);   // strategy B
       for (const f of order) {
@@ -717,7 +814,7 @@ module.exports = async function runFMagEvent(page) {
 
     // ---- after playing: is everything on your list done?
     ev = await readState(eventId);
-    console.log('📊 Progress now: ' + counts(ev).map(x => `${x.w.name} ${x.owned}/${x.total}`).join(' | '));   // NEW (Part C)
+    console.log('📊 Progress now: ' + counts(ev).map(x => `${x.w.name} ${x.owned}/${x.total}`).join(' | '));
     if (wanted.some(w => w.items)) console.log('🎯 Item targets now: ' + itemLine(ev, true));
     if (pendingOf(ev).length === 0) await finishEvent(eventId, ev);
   }
