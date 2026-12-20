@@ -10,12 +10,11 @@ const DIVIDER = '─────────────────────
 const runBurnEnergy = require('./burn-energy.js');
 const runSlotsEvent = require('./slots-event.js');
 const runPetTraining = require('./pet-train.js');
-const runTeleportEvent = require('./teleport-event.js');   // CHANGED: one file for live + flashback (replaces teleport-activation.js and tele-live.js)
+const runTeleportEvent = require('./teleport-event.js');   // one file for live + flashback
 const runGifts = require('./gifts-activation.js');
 const runBattlePassChests = require('./battlepass-chests.js');
 const runAccountInfo = require('./account-info.js');
-const runMemoryLive = require('./memory-live.js');
-const runMemoryActivation = require('./memory-activation.js');
+const runMemoryEvent = require('./memory-event.js');   // CHANGED: one file for live + flashback (replaces memory-live.js and memory-activation.js)
 const runOutfitBuyer = require('./outfit-buyer.js');
 const runMapsEvent = require('./maps-event.js');
 const runBlocksEvent = require('./blocks-event.js');
@@ -112,9 +111,8 @@ const scripts = [
   { name: 'Burn Energy', fn: runBurnEnergy, alwaysRun: true, skipWhenExtra: true },
   { name: 'Slots Event', fn: runSlotsEvent, alwaysRun: true },
   { name: 'Maps Event', fn: runMapsEvent, alwaysRun: true },
-  { name: 'Teleport', fn: runTeleportEvent, alwaysRun: true },   // CHANGED: one entry for live + flashback (replaces 'Teleport Activation' and 'Teleport Live')
-  { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
-  { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: false },
+  { name: 'Teleport', fn: runTeleportEvent, alwaysRun: true },   // one entry for live + flashback
+  { name: 'Memory', fn: runMemoryEvent, alwaysRun: true },   // CHANGED: one entry for live + flashback (replaces 'Memory Live' and 'Memory Flashback')
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
   { name: 'Solitaire', fn: runSolitaire, alwaysRun: true },
   { name: 'FMag Event', fn: runFMagEvent, alwaysRun: true },   // NEW
