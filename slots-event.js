@@ -5,11 +5,11 @@
 // Config comes from the env variable SLOTS_CONFIG (sent by the trigger GAS
 // from your Slots sheet). Format, events already in play order:
 //   [{"id":523,"name":"Cloud dreams","boxes":[1,3]}]
-//   NEW: a row can also carry item targets:
+//   A row can also carry item targets:
 //   [{"id":575,"name":"","boxes":[1],"itemBoxes":[{"box":2,"items":[31719,31721]}]}]
 // "boxes" are positions in the game's box list for that event
 // (1 = first box the game lists = the cheapest one), in the order you want to finish them.
-// NEW: "itemBoxes" = boxes where only the listed item ids are wanted.
+// "itemBoxes" = boxes where only the listed item ids are wanted.
 //
 // Per event id, in order:
 //   - header banner, live             -> play it
@@ -26,10 +26,13 @@
 //      need = X / 10 jokers, biggest pack first, buy the first pack where need >= 80% of its size.
 //      Below 80% of the smallest pack: spin without jokers.
 //   4. Then spend coins on items, box by box in your order, one request at a time.
-//   5. NEW: when every plain box is done, the ITEM TARGETS are played (see below).
+//   5. When every plain box is done, the ITEM TARGETS are played (see below).
 //   6. Flashback with every target (boxes AND items) done -> deactivate (frees the slot).
+//   NEW: after a deactivation the whole list is gone through ONCE more from the top
+//   (second pass), so the best event on the list takes the freed slot right away.
+//   The second pass never deactivates anything, so it cannot loop.
 //
-// NEW: ITEM PATH. Only for boxes written in brackets in the sheet, e.g. 2(31719, 31721).
+// ITEM PATH. Only for boxes written in brackets in the sheet, e.g. 2(31719, 31721).
 //   - runs only after every plain box is done
 //   - spin until coins cover the box's item price, buy ONE item, check if a wanted item
 //     arrived, repeat. A wanted item counts as done when owned in any colour.
@@ -41,21 +44,23 @@
 // Diamond safety: diamonds must never drop (checked in every reply).
 // Any unexpected reply stops the run.
 //
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),   // NEW
-// https://v3.g.ladypopular.com if it is not set.                                          // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),
+// https://v3.g.ladypopular.com if it is not set.
 // ================================================================
 
 module.exports = async function runSlotsEvent(page) {
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
-  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
   const EMERALD_FLOOR = 100;      // never go below this many emeralds because of a spin or a pack
   const COINS_PER_JOKER = 10;     // your average: one joker spin is worth about 10 coins
   const PACK_PERCENT = 0.8;       // 80% rule
   const SAFETY_MAX_SPINS = 300;   // only a safety stop against a runaway loop
-  const ITEM_PACK_MAX_COST = 30;  // NEW: item path buys the best-ratio pack only if it costs this many emeralds or less
+  const ITEM_PACK_MAX_COST = 30;  // item path buys the best-ratio pack only if it costs this many emeralds or less
+
+  let deactivatedSomething = false;   // NEW: set when a flashback was deactivated in this run
 
 
   // ==============================================================
@@ -100,7 +105,7 @@ module.exports = async function runSlotsEvent(page) {
         if (Number.isInteger(z) && z >= 1 && !boxes.includes(z)) boxes.push(z);
       });
 
-      // NEW: item boxes, [{ box, items: [ids] }]
+      // item boxes, [{ box, items: [ids] }]
       const itemBoxes = [];
 
       if (Array.isArray(e && e.itemBoxes)) {
@@ -117,13 +122,13 @@ module.exports = async function runSlotsEvent(page) {
         });
       }
 
-      // CHANGED: usable when it has plain boxes OR item boxes
+      // usable when it has plain boxes OR item boxes
       if (!Number.isInteger(id) || id <= 0 || (boxes.length === 0 && itemBoxes.length === 0)) {
         console.log(`⚠️ Skipping a config entry with no usable id or boxes: id=${e && e.id}`);
         continue;
       }
 
-      out.push({ id, name: (e && e.name) || '', boxes, itemBoxes });   // CHANGED: itemBoxes added
+      out.push({ id, name: (e && e.name) || '', boxes, itemBoxes });
 
     }
 
@@ -284,7 +289,7 @@ module.exports = async function runSlotsEvent(page) {
   }
 }`;
 
-  // NEW: reads the items of every box (id and how many colours we own). Used only for item targets.
+  // reads the items of every box (id and how many colours we own). Used only for item targets.
   const ITEMS_QUERY = `query SlotEventData($eventId: Int!) {
   slot(eventId: $eventId) {
     EventInfo(eventId: $eventId) {
@@ -373,7 +378,7 @@ module.exports = async function runSlotsEvent(page) {
   }
 }`;
 
-  // NEW: same purchase, but the reply also tells which item we got (used by the item path)
+  // same purchase, but the reply also tells which item we got (used by the item path)
   const BUY_ITEM_MUTATION = `mutation EventSlotBuyReward($eventId: Int!, $zoneId: Int!, $rewardsCount: Int) {
   slot {
     BuyRewardMutation(eventId: $eventId, zoneId: $zoneId, rewardsCount: $rewardsCount) {
@@ -522,7 +527,7 @@ module.exports = async function runSlotsEvent(page) {
 
   }
 
-  // NEW: item path pack rule. Best cost per joker among ALL emeralds-only packs.
+  // item path pack rule. Best cost per joker among ALL emeralds-only packs.
   // Returns that pack, or null when none exists. (The price cap is checked by the caller.)
   function pickBestRatioPack(packs) {
 
@@ -547,7 +552,7 @@ module.exports = async function runSlotsEvent(page) {
 
   async function readHeader() {
 
-    await page.goto(`${BASE}/guild.php`, {   // CHANGED
+    await page.goto(`${BASE}/guild.php`, {
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -630,7 +635,7 @@ module.exports = async function runSlotsEvent(page) {
 
 
   // ==============================================================
-  // 🎯 NEW: READ THE ITEM TARGETS OF AN EVENT
+  // 🎯 READ THE ITEM TARGETS OF AN EVENT
   // ==============================================================
   // For every item box of the entry: the box (id, price, owned/total), the wanted item ids
   // that really exist in that box, and which of them are still missing (owned in no colour).
@@ -696,7 +701,7 @@ module.exports = async function runSlotsEvent(page) {
 
   }
 
-  // NEW: an item target still needs work when a wanted item is missing and the box can still give items
+  // an item target still needs work when a wanted item is missing and the box can still give items
   function itemTargetOpen(t) {
     return t.missing.length > 0 && pendingOf(t) > 0;
   }
@@ -706,7 +711,7 @@ module.exports = async function runSlotsEvent(page) {
   // 🏁 ALL TARGET BOXES DONE
   // ==============================================================
 
-  async function finishEvent(eventId, state) {
+  async function finishEvent(eventId, state, allowDeact) {   // CHANGED: allowDeact added
 
     console.log('✅ All target boxes of this event are done.');
 
@@ -717,6 +722,12 @@ module.exports = async function runSlotsEvent(page) {
 
     if (state.ev.can_be_deactivated !== true) {
       console.log('ℹ️ The game says this flashback cannot be deactivated. Moving on.');
+      return;
+    }
+
+    // NEW: the second pass never deactivates (so it can never loop). The next run takes care of it.
+    if (!allowDeact) {
+      console.log('ℹ️ Second pass: not deactivating now. The next run will do it.');
       return;
     }
 
@@ -735,6 +746,8 @@ module.exports = async function runSlotsEvent(page) {
       throw new Error(`Deactivate failed. Status=${m && m.status}, message=${m && m.message}`);
     }
 
+    deactivatedSomething = true;   // NEW
+
     const header = await readHeader();
     const stillThere = header.banners.some(b => b.id === eventId);
 
@@ -749,11 +762,11 @@ module.exports = async function runSlotsEvent(page) {
   // 🎮 PLAY ONE EVENT
   // ==============================================================
 
-  async function playEvent(entry) {
+  async function playEvent(entry, allowDeact) {   // CHANGED: allowDeact added
 
     const eventId = entry.id;
 
-    await page.goto(`${BASE}/events/slot.php?event_id=${eventId}`, {   // CHANGED
+    await page.goto(`${BASE}/events/slot.php?event_id=${eventId}`, {
       waitUntil: 'domcontentloaded',
       timeout: 60000
     });
@@ -783,10 +796,10 @@ module.exports = async function runSlotsEvent(page) {
 
     });
 
-    // NEW: item targets (read once at the start; empty when the entry has none)
+    // item targets (read once at the start; empty when the entry has none)
     const itemTargets = await readItemTargets(eventId, entry, false);
 
-    // CHANGED: skip only when there is neither a plain box nor an item target
+    // skip only when there is neither a plain box nor an item target
     if (boxes.length === 0 && itemTargets.length === 0) {
       console.log('⏭️ None of your box numbers match a box of this event. Skipping.');
       return;
@@ -797,17 +810,16 @@ module.exports = async function runSlotsEvent(page) {
       console.log('📊 Progress: ' + boxes.map(b => `${b.name} ${b.owned}/${b.total}`).join(' | '));
     }
 
-    // NEW: show the item targets
+    // show the item targets
     if (itemTargets.length > 0) {
       console.log('🎯 Item targets: ' + itemTargets.map(t =>
         `box ${t.pos}=${t.name} (${t.price} coins per item, ${t.owned}/${t.total}): wanted ${t.wanted.join(',')} | still missing ${t.missing.length ? t.missing.join(',') : 'none'}`
       ).join(' ; '));
     }
 
-    // ---- everything already done?
-    // CHANGED: item targets must be done too
+    // ---- everything already done? (item targets must be done too)
     if (boxes.every(b => pendingOf(b) === 0) && !itemTargets.some(itemTargetOpen)) {
-      await finishEvent(eventId, state);
+      await finishEvent(eventId, state, allowDeact);   // CHANGED
       return;
     }
 
@@ -1014,7 +1026,7 @@ module.exports = async function runSlotsEvent(page) {
     console.log(`🧾 Run summary: ${spins} spin(s), ${bought} item(s) bought.`);
 
     // ==============================================================
-    // 🎯 NEW: ITEM PATH (only after every plain box is done)
+    // 🎯 ITEM PATH (only after every plain box is done)
     // ==============================================================
 
     if (itemTargets.some(itemTargetOpen)) {
@@ -1251,7 +1263,7 @@ module.exports = async function runSlotsEvent(page) {
       console.log('📊 Progress: ' + finalBoxes.map(b => `${b.name} ${b.owned}/${b.total}`).join(' | '));
     }
 
-    // NEW: the real state of the item targets
+    // the real state of the item targets
     const finalItems = await readItemTargets(eventId, entry, true);
 
     if (finalItems.length > 0) {
@@ -1260,11 +1272,11 @@ module.exports = async function runSlotsEvent(page) {
       ).join(' | '));
     }
 
-    // CHANGED: deactivate only when the plain boxes AND the item targets are done
+    // deactivate only when the plain boxes AND the item targets are done
     if ((finalBoxes.length > 0 || finalItems.length > 0) &&
         finalBoxes.every(b => pendingOf(b) === 0) &&
         !finalItems.some(itemTargetOpen)) {
-      await finishEvent(eventId, state);
+      await finishEvent(eventId, state, allowDeact);   // CHANGED
     }
 
   }
@@ -1309,7 +1321,7 @@ module.exports = async function runSlotsEvent(page) {
 
         }
 
-        // NEW: item targets count too
+        // item targets count too
         const its = await readItemTargets(eventId, entry, true);
 
         for (const t of its) {
@@ -1336,7 +1348,7 @@ module.exports = async function runSlotsEvent(page) {
     }
 
     // ---- read the whole slot events list (all pages) and find this event
-    const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
+    const allEvents = await page.evaluate(async (base) => {
 
       const out = [];
       let offset = 0;
@@ -1350,7 +1362,7 @@ module.exports = async function runSlotsEvent(page) {
 
         try {
 
-          const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+          const response = await fetch(`${base}/ajax/events.php`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/x-www-form-urlencoded',
@@ -1393,7 +1405,7 @@ module.exports = async function runSlotsEvent(page) {
 
       return out;
 
-    }, BASE);   // CHANGED
+    }, BASE);
 
     const ev = allEvents.find(e => Number(e.id) === eventId);
 
@@ -1415,14 +1427,14 @@ module.exports = async function runSlotsEvent(page) {
 
     console.log(`🎯 Activating flashback "${ev.title}" (${eventId}). Diamonds before: ${before.credits}`);
 
-    const act = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
+    const act = await page.evaluate(async ({ id, base }) => {
 
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
 
       try {
 
-        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+        const response = await fetch(`${base}/ajax/events.php`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -1439,7 +1451,7 @@ module.exports = async function runSlotsEvent(page) {
         clearTimeout(timer);
       }
 
-    }, { id: eventId, base: BASE });   // CHANGED
+    }, { id: eventId, base: BASE });
 
     if (!act || act.status !== 1) {
       console.log(`❌ Activation refused. Status=${act && act.status}. Skipping this event.`);
@@ -1472,57 +1484,70 @@ module.exports = async function runSlotsEvent(page) {
 
   console.log(`🎰 Slots: ${config.length} event(s) in the list: ${config.map(e => e.id).join(', ')}`);
 
-  for (const entry of config) {
+  // NEW: the loop over the list is now a function, so it can run a second time
+  async function pass(allowDeact) {
 
-    console.log(DIVIDER);
-    // CHANGED: also shows the item boxes
-    console.log(
-      `🎰 Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | box numbers: ${entry.boxes.join(',') || 'none'}` +
-      (entry.itemBoxes.length ? ` | item boxes: ${entry.itemBoxes.map(ib => `${ib.box}(${ib.items.join(',')})`).join(' ; ')}` : '')
-    );
+    for (const entry of config) {
 
-    const header = await readHeader();
-    const banner = header.banners.find(b => b.id === entry.id);
+      console.log(DIVIDER);
+      console.log(
+        `🎰 Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | box numbers: ${entry.boxes.join(',') || 'none'}` +
+        (entry.itemBoxes.length ? ` | item boxes: ${entry.itemBoxes.map(ib => `${ib.box}(${ib.items.join(',')})`).join(' ; ')}` : '')
+      );
 
-    if (banner) {
+      const header = await readHeader();
+      const banner = header.banners.find(b => b.id === entry.id);
 
-      if (banner.type !== 'slot') {
-        console.log(`⏭️ Event ${entry.id} is a "${banner.type}" event, not a slots event. Skipping.`);
+      if (banner) {
+
+        if (banner.type !== 'slot') {
+          console.log(`⏭️ Event ${entry.id} is a "${banner.type}" event, not a slots event. Skipping.`);
+          continue;
+        }
+
+        console.log(
+          banner.isFb
+            ? `📺 "${banner.title}" is an active flashback. Playing it.`
+            : `📺 "${banner.title}" is a live event. Playing it.`
+        );
+
+        await playEvent(entry, allowDeact);   // CHANGED
+        continue;
+
+      }
+
+      // not in the header: neither live nor an active flashback
+      const anyFb = header.banners.some(b => b.isFb);
+
+      if (anyFb) {
+        console.log('⏭️ Not live, not active, and another flashback is already in the slot. Skipping (no activation).');
         continue;
       }
 
-      console.log(
-        banner.isFb
-          ? `📺 "${banner.title}" is an active flashback. Playing it.`
-          : `📺 "${banner.title}" is a live event. Playing it.`
-      );
+      if (!header.emptyEventSlot) {
+        console.log('⏭️ Not live and no empty flashback event slot is showing. Skipping (no activation).');
+        continue;
+      }
 
-      await playEvent(entry);
-      continue;
+      console.log('🔎 Not live and not active, and the event slot is empty. Checking if it can be activated...');
+
+      const activated = await tryActivate(entry);
+
+      if (!activated) continue;
+
+      await playEvent(entry, allowDeact);   // CHANGED
 
     }
 
-    // not in the header: neither live nor an active flashback
-    const anyFb = header.banners.some(b => b.isFb);
+  }
 
-    if (anyFb) {
-      console.log('⏭️ Not live, not active, and another flashback is already in the slot. Skipping (no activation).');
-      continue;
-    }
+  await pass(true);   // NEW
 
-    if (!header.emptyEventSlot) {
-      console.log('⏭️ Not live and no empty flashback event slot is showing. Skipping (no activation).');
-      continue;
-    }
-
-    console.log('🔎 Not live and not active, and the event slot is empty. Checking if it can be activated...');
-
-    const activated = await tryActivate(entry);
-
-    if (!activated) continue;
-
-    await playEvent(entry);
-
+  // NEW: a flashback was deactivated, so go through the list once more from the top (no more deactivations)
+  if (deactivatedSomething) {
+    console.log(DIVIDER);
+    console.log('🔁 A flashback was deactivated. Second pass, so the freed slot can be used (no more deactivations).');
+    await pass(false);
   }
 
   console.log(DIVIDER);
