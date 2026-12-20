@@ -2,15 +2,18 @@
 // 🧩 BLOCKS EVENT (live + flashback): requests only, no clicking on the page
 // ================================================================
 //
-// 1) every live blocks event in the header is played
-// 2) every active blocks flashback in the header is played
-// 3) if there is no blocks flashback and the flashback slot is empty:   // CHANGED
-//    a) the PRIORITY_EVENTS list is checked in order: the first one that is free to
-//       activate and not finished (owned < total) is activated, then played
-//    b) if none qualifies, and ACTIVATE_OTHERS is true: the FIRST free blocks flashback
-//       of the game's list is activated, then played
-//    c) if none qualifies and ACTIVATE_OTHERS is false: nothing is activated
+// 1) every live blocks event in the header is played (whatever the sheet switch says)
+// 2) every active blocks flashback in the header is played (whatever the sheet switch says)
+// 3) if there is no blocks flashback and the flashback slot is empty:
+//    the rows of your "Blocks Event" sheet tab (env BLOCKS_CONFIG) are checked in priority order:
+//    the first one that is free to activate and not finished (owned < total) is activated, then played.
+//    No rows (main switch B1 off or tab empty) = nothing new is activated.
 //    (another flashback type in the slot -> nothing is activated)
+//
+// NEW: BLOCKS_CONFIG = {"bomb_cap":5,"bomb_table":[{"fromOwned":0,"bombs":0},...],"events":[{"id":532,"name":".."}]}
+//      bomb table and cap come from the sheet (columns G, H and cell H1). Missing / unreadable = built-in table.
+// NEW: if every reward of the event is owned (owned >= total) NOTHING is clicked, live or flashback.
+//      The count is read twice if needed; if it still cannot be read, the event is skipped this run.
 //
 // Playing: needs 1 life to enter (lives are NEVER bought). Enters the first unlocked,
 // unfinished zone, plays it, and leaves it (free) when clicks are used up and an item
@@ -24,7 +27,7 @@
 // item closest to done and, if nothing is guaranteed, click the biggest group so new cells drop.
 // Bombs: only when 100% CERTAIN. A chain of bombs (top to bottom, so no bomb disturbs the next)
 // must cover every block the item still needs, using blocks already on the board.
-// Allowed bombs per item are set in BOMB_TABLE and MAX_BOMB_CAP (settings below).
+// Allowed bombs per item come from the bomb table (sheet) and the cap.
 // PACKS: bombs are bought only when needed for a certain chain and emeralds stay >= EMERALD_FLOOR.
 //   More than NEAR_END_ITEMS (1) item left in the event: the pack that is cheapest per bomb (5-pack),
 //   or the cheapest way to cover the missing bombs if that pack cannot be afforded.
@@ -41,51 +44,37 @@
 // event that something happened in: BLOCKS_JSON {...} with items, lives used, bombs fired, packs
 // bought and emeralds paid BY THIS SCRIPT. A run in which nothing happened prints nothing.
 //
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),   // NEW
-// https://v3.g.ladypopular.com if it is not set.                                          // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login),
+// https://v3.g.ladypopular.com if it is not set.
 // ================================================================
 
 module.exports = async function runBlocksEvent(page) {
 
   // ==============================================================
-  // 🔘 ACTIVATION SETTINGS (edit these)                              // CHANGED (replaces ACTIVATE_FLASHBACKS)
-  //    Live events and an already active blocks flashback are played either way.
-  //
-  //    PRIORITY_EVENTS : blocks event ids, best first, ids only.
-  //                      Used when the flashback slot is empty. An event is skipped when the
-  //                      game says it cannot be activated, or when you own every reward in it
-  //                      (owned = total). The first one that passes is activated.
-  //    ACTIVATE_OTHERS : true  = when no priority event is left, activate the first free
-  //                              blocks flashback of the game's list
-  //                      false = when no priority event is left, activate nothing
-  //    Empty list + false = nothing is ever activated.
-  // ==============================================================
-  const PRIORITY_EVENTS = [
-    // 532, 520,
-  ];                                                                  // NEW
-  const ACTIVATE_OTHERS = false;                                      // NEW
-
-  // ==============================================================
-  // 💣 BOMB SETTINGS (edit these)
+  // 💣 BOMB SETTINGS (built-in defaults; the sheet overrides them through BLOCKS_CONFIG)   // CHANGED
   //    Each row: "once the event has at least fromOwned rewards owned,
   //    allow this many certain bombs per item".
-  //    Keep the rows in rising order. You can add or remove rows.
-  //    MAX_BOMB_CAP is the hard limit: no row can go above it.
+  //    Rows must rise in fromOwned. The cap is the hard limit: no row can go above it.
   // ==============================================================
-  const BOMB_TABLE = [
+  const DEFAULT_BOMB_TABLE = [
     { fromOwned: 0,  bombs: 0 },   // 0 to 9 owned
     { fromOwned: 10, bombs: 1 },   // 10 to 19 owned
     { fromOwned: 20, bombs: 2 },   // 20 to 29 owned
     { fromOwned: 30, bombs: 3 },   // 30 to 39 owned
-    { fromOwned: 40, bombs: 4 }    // 40 and more
+    { fromOwned: 40, bombs: 4 },   // 40 to 49 owned
+    { fromOwned: 50, bombs: 5 }    // 50 and more   (NEW: limit raised to 5)
   ];
-  const MAX_BOMB_CAP = 4;          // hard maximum of normal bombs per item
+  const DEFAULT_BOMB_CAP = 5;      // NEW: raised from 4 to 5
+  const CAP_MAX_ALLOWED = 10;      // the sheet cap is clamped to 0 .. this
+
+  let BOMB_TABLE = DEFAULT_BOMB_TABLE.slice();   // CHANGED: was const, now filled from the sheet when valid
+  let MAX_BOMB_CAP = DEFAULT_BOMB_CAP;           // CHANGED: was const
 
   const T0 = Date.now();
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
-  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
-  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;                    // CHANGED
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
+  const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
   const EMERALD_FLOOR = 100;        // bombs are only bought if emeralds after paying stay at or above this
   const NEAR_END_ITEMS = 1;         // only when exactly 1 item is left in the event = buy only what is missing
@@ -98,6 +87,7 @@ module.exports = async function runBlocksEvent(page) {
   const LAST_CLICKS = 5;            // the "last clicks" rule applies when this many clicks or fewer are left
   const MAX_MOVES = 80;
   const MAX_ROUNDS = 40;
+  const MAX_PRIORITY_ATTEMPTS = 5;  // NEW: if activations are refused, try at most this many rows
 
   // board size and colours are not fixed
   let R = 10, C = 10, N = 100;       // current board rows, columns, cells (set from every zone's map)
@@ -132,6 +122,79 @@ module.exports = async function runBlocksEvent(page) {
     }
     return CI[name];
   }
+
+
+  // ==============================================================
+  // 🧾 NEW: BLOCKS CONFIG (from your "Blocks Event" sheet tab)
+  // ==============================================================
+  // BLOCKS_CONFIG = {"bomb_cap":5,"bomb_table":[{"fromOwned":0,"bombs":0},...],"events":[{"id":532,"name":".."}]}
+  // Empty / unreadable = built-in bomb table, no rows (nothing new is activated).
+
+  function parseBlocksConfig(raw) {   // NEW
+
+    const out = { rows: [], tableFromSheet: false };
+
+    raw = String(raw || '').trim();
+
+    if (!raw) return out;
+
+    let parsed;
+
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      console.log(`❌ BLOCKS_CONFIG is not valid JSON: ${e.message}. Using the built-in bomb table and no activation rows.`);
+      return out;
+    }
+
+    if (!parsed || Array.isArray(parsed)) return out;
+
+    // ---- rows (activation list, priority order)
+    (Array.isArray(parsed.events) ? parsed.events : []).forEach(e => {
+      const id = Number(e && e.id);
+      if (Number.isInteger(id) && id > 0 && !out.rows.some(x => x.id === id)) out.rows.push({ id, name: (e && e.name) || '' });
+    });
+
+    // ---- cap
+    let cap = DEFAULT_BOMB_CAP;
+    const capRaw = Number(parsed.bomb_cap);
+    if (parsed.bomb_cap !== undefined && parsed.bomb_cap !== null && parsed.bomb_cap !== '' && Number.isInteger(capRaw) && capRaw >= 0) {
+      cap = Math.min(CAP_MAX_ALLOWED, capRaw);
+    } else if (parsed.bomb_cap !== undefined && parsed.bomb_cap !== null && parsed.bomb_cap !== '') {
+      console.log(`⚠️ Bomb cap "${parsed.bomb_cap}" from the sheet is not usable. Using ${DEFAULT_BOMB_CAP}.`);
+    }
+
+    // ---- table
+    const table = [];
+    let lastFrom = -1;
+
+    (Array.isArray(parsed.bomb_table) ? parsed.bomb_table : []).forEach(r => {
+      const from = Number(r && r.fromOwned), bombs = Number(r && r.bombs);
+      if (!Number.isInteger(from) || from < 0 || !Number.isInteger(bombs) || bombs < 0) return;
+      if (from <= lastFrom) { console.log(`⚠️ Bomb table row "owned from ${from}" is not above the row before it. Ignored.`); return; }
+      lastFrom = from;
+      table.push({ fromOwned: from, bombs: Math.min(bombs, cap) });
+    });
+
+    if (table.length > 0) {
+      BOMB_TABLE = table;
+      MAX_BOMB_CAP = cap;
+      out.tableFromSheet = true;
+    } else {
+      console.log('ℹ️ No usable bomb table from the sheet. Using the built-in table.');
+      MAX_BOMB_CAP = DEFAULT_BOMB_CAP;
+    }
+
+    return out;
+
+  }
+
+  const cfg = parseBlocksConfig(process.env.BLOCKS_CONFIG);   // NEW
+
+  console.log(
+    `🧾 Blocks sheet: ${cfg.rows.length} activation row(s) | bomb table from ${cfg.tableFromSheet ? 'the SHEET' : 'the built-in default'} | cap ${MAX_BOMB_CAP} | ` +
+    'table: ' + BOMB_TABLE.map(r => `${r.fromOwned}+:${r.bombs}`).join(' ')
+  );
 
 
   // ==============================================================
@@ -253,7 +316,7 @@ module.exports = async function runBlocksEvent(page) {
     'total_rewards_count{total owned} enter_zone_info{lives_amount max_lives_amount timeleft_until_next_free_life} ' +
     'zones_info{id name is_locked is_completed is_active} zone_info{' + ZF + ' ' + PACKS + '}}}}';
 
-  // NEW: light read of owned / total rewards (works for events that are not active)
+  // light read of owned / total rewards (works for events that are not active)
   const OWNED_QUERY =
     'query BlocksEventData($eventId: Int!){blocks{EventInfo(eventId:$eventId){id total_rewards_count{total owned}}}}';
 
@@ -289,7 +352,7 @@ module.exports = async function runBlocksEvent(page) {
   // ==============================================================
 
   async function readHeader() {
-    await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });   // CHANGED
+    await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
     const header = await page.evaluate(() => {
       const root = document.querySelector('#header-events-container');
       if (!root) return null;
@@ -665,8 +728,9 @@ module.exports = async function runBlocksEvent(page) {
     if (ev.zone_info && Array.isArray(ev.zone_info.map)) { zone = parseZone(ev.zone_info); packs = packsFrom(ev.zone_info); }
     const owned = Number(ev.total_rewards_count && ev.total_rewards_count.owned);
     const total = Number(ev.total_rewards_count && ev.total_rewards_count.total);
+    const countOk = Number.isFinite(owned) && Number.isFinite(total);   // NEW: was the reward count really readable?
     return {
-      ev, lives, zone, packs,
+      ev, lives, zone, packs, countOk,
       zones: Array.isArray(ev.zones_info) ? ev.zones_info : [],
       owned: Number.isFinite(owned) ? owned : 0,
       total: Number.isFinite(total) ? total : 0,
@@ -674,7 +738,7 @@ module.exports = async function runBlocksEvent(page) {
     };
   }
 
-  // NEW: owned / total rewards of ANY blocks event (also one that is not active). Two tries, then null.
+  // owned / total rewards of ANY blocks event (also one that is not active). Two tries, then null.
   async function readOwnedTotalWithRetry(eventId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
@@ -730,7 +794,7 @@ module.exports = async function runBlocksEvent(page) {
   async function sendMove(eventId, st, opt, curEm, curCr) {
     const booster = opt.type === 'bomb' ? 'bomb' : opt.type === 'color' ? 'color_bomb' : '';
     const vars = { eventId, zoneId: Number(st.id), positionX: opt.r, positionY: opt.c, booster };
-    const url = `${BASE}/events/blocks.php?event_id=${eventId}`;   // CHANGED
+    const url = `${BASE}/events/blocks.php?event_id=${eventId}`;
     const maxAttempts = opt.type === 'click' ? 2 : 1;
     let nst = null, em = curEm, cr = curCr, closed = false, recovered = false;
 
@@ -1036,19 +1100,36 @@ module.exports = async function runBlocksEvent(page) {
 
   async function playEvent(eventId, title) {
 
-    await page.goto(`${BASE}/events/blocks.php?event_id=${eventId}`, { waitUntil: 'domcontentloaded', timeout: 60000 });   // CHANGED
+    await page.goto(`${BASE}/events/blocks.php?event_id=${eventId}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
     let exits = 0;
 
     for (let round = 0; round < MAX_ROUNDS; round++) {
 
-      const s = await readEvent(eventId);
+      let s = await readEvent(eventId);
+
+      // NEW: the reward count must be readable. Two tries, then the event is skipped this run.
+      if (!s.countOk) {
+        console.log('⚠️ The reward count could not be read. Trying once more...');
+        await sleep(1500);
+        s = await readEvent(eventId);
+        if (!s.countOk) {
+          console.log(`🚫 Reward count could not be read after 2 tries. Skipping this event this run (nothing is clicked).`);
+          return;
+        }
+      }
 
       if (round === 0) {
         console.log(`🧩 ${s.ev.title || title} (${eventId}) | flashback: ${s.ev.is_flashback} | can be played: ${s.ev.can_be_played} | lives ${s.lives} | rewards owned ${s.owned}/${s.ev.total_rewards_count ? s.ev.total_rewards_count.total : '?'}`);
         if (s.ev.can_be_played !== true) { console.log('⏭️ The game says this event cannot be played right now. Skipping.'); return; }
         // start the record of this event (what it looked like before this run did anything)
         getRecord(eventId, s.ev.title || title, s.ev.is_flashback === true, s.ev.total_rewards_count ? s.ev.total_rewards_count.total : 0, s.owned);
+      }
+
+      // NEW: everything in this event is owned: nothing is clicked, live or flashback
+      if (s.total > 0 && s.owned >= s.total) {
+        console.log(`⭐ Event complete (${s.owned}/${s.total} rewards owned). Nothing is clicked.`);
+        return;
       }
 
       // ---- we are inside a zone
@@ -1108,14 +1189,19 @@ module.exports = async function runBlocksEvent(page) {
 
 
   // ==============================================================
-  // 🔓 ACTIVATE A BLOCKS FLASHBACK (slot must be empty)               // CHANGED (whole function)
-  //   1) PRIORITY_EVENTS in order: free to activate AND owned < total -> activate it
-  //   2) otherwise, only if ACTIVATE_OTHERS: the first free blocks flashback of the game's list
+  // 🔓 ACTIVATE A BLOCKS FLASHBACK (slot must be empty)               // CHANGED (rows from the sheet)
+  //   The rows of your "Blocks Event" tab, in priority order: free to activate AND owned < total -> activate it.
+  //   No rows = nothing is activated.
   // ==============================================================
 
   async function tryActivate() {
 
-    const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
+    if (cfg.rows.length === 0) {
+      console.log('⏸️ No rows from the sheet (main switch B1 is OFF or the tab is empty). No new blocks flashback is activated. The slot stays free.');
+      return null;
+    }
+
+    const allEvents = await page.evaluate(async (base) => {
       const out = [];
       let offset = 0;
       for (let i = 0; i < 30; i++) {
@@ -1123,7 +1209,7 @@ module.exports = async function runBlocksEvent(page) {
         const timer = setTimeout(() => ctrl.abort(), 60000);
         let j;
         try {
-          const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+          const response = await fetch(`${base}/ajax/events.php`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
             body: new URLSearchParams({ 'event_types[]': 'blocks', 'ignore_won_rewards': 'false', type: 'loadMoreEvents', offset: String(offset), name: '' }),
@@ -1141,65 +1227,56 @@ module.exports = async function runBlocksEvent(page) {
         await new Promise(r => setTimeout(r, 500));
       }
       return out;
-    }, BASE);   // CHANGED
+    }, BASE);
 
     console.log(`🔎 Blocks events read: ${allEvents.length}`);
 
     const freeToActivate = e => e.is_flashback === true && e.can_be_activated === true && isFreeActivation(e);
 
     let ev = null;
-    const doneIds = new Set();   // priority events found finished (owned = total)
+    let tried = 0;
 
-    // ---- 1) the priority list, in order
-    for (const pid of PRIORITY_EVENTS) {
+    for (const row of cfg.rows) {
 
-      const e = allEvents.find(x => Number(x.id) === Number(pid));
+      if (tried >= MAX_PRIORITY_ATTEMPTS) break;
 
-      if (!e) { console.log(`⏭️ Priority event ${pid}: not in the game's blocks list. Skipping.`); continue; }
+      const e = allEvents.find(x => Number(x.id) === Number(row.id));
 
-      if (!freeToActivate(e)) { console.log(`⏭️ Priority event "${e.title}" (${pid}): not free to activate right now. Skipping.`); continue; }
+      if (!e) { console.log(`⏭️ Row event ${row.id}: not in the game's blocks list. Skipping.`); continue; }
 
-      const rc = await readOwnedTotalWithRetry(pid);
+      if (!freeToActivate(e)) { console.log(`⏭️ Row event "${e.title}" (${row.id}): not free to activate right now. Skipping.`); continue; }
+
+      const rc = await readOwnedTotalWithRetry(row.id);
 
       if (!rc) {
-        console.log(`⚠️ Could not read the reward count of "${e.title}" (${pid}) after 2 tries. Activating nothing this run.`);
+        console.log(`⚠️ Could not read the reward count of "${e.title}" (${row.id}) after 2 tries. Activating nothing this run.`);
         return null;
       }
 
       if (rc.total > 0 && rc.owned >= rc.total) {
-        console.log(`⏭️ Priority event "${e.title}" (${pid}): all rewards owned (${rc.owned}/${rc.total}). Counts as done.`);
-        doneIds.add(Number(pid));
+        console.log(`⏭️ Row event "${e.title}" (${row.id}): all rewards owned (${rc.owned}/${rc.total}). Skipping.`);
         continue;
       }
 
-      console.log(`⭐ Priority event "${e.title}" (${pid}): ${rc.owned}/${rc.total} rewards owned. Activating it.`);
+      tried++;
+      console.log(`⭐ Row event "${e.title}" (${row.id}): ${rc.owned}/${rc.total} rewards owned. Activating it.`);
       ev = e;
       break;
     }
 
-    // ---- 2) nothing from the priority list
     if (!ev) {
-
-      if (!ACTIVATE_OTHERS) {
-        console.log('⏸️ No priority event left to activate, and ACTIVATE_OTHERS is false. Nothing is activated.');
-        return null;
-      }
-
-      ev = allEvents.find(e => freeToActivate(e) && !doneIds.has(Number(e.id)));
-
-      if (!ev) { console.log('⏭️ No blocks flashback is free to activate right now.'); return null; }
-
-      console.log(`➡️ No priority event left. Taking the first free blocks flashback of the list: "${ev.title}" (${ev.id}).`);
+      console.log('⏭️ None of your rows can be activated right now.');
+      return null;
     }
 
     const before = await getStats();
     console.log(`🎯 Activating flashback "${ev.title}" (${ev.id}). Diamonds before: ${before.credits}`);
 
-    const act = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
+    const act = await page.evaluate(async ({ id, base }) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
       try {
-        const response = await fetch(`${base}/ajax/events.php`, {   // CHANGED
+        const response = await fetch(`${base}/ajax/events.php`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
           body: new URLSearchParams({ type: 'activateEvent', event_id: String(id) }),
@@ -1210,7 +1287,7 @@ module.exports = async function runBlocksEvent(page) {
       } finally {
         clearTimeout(timer);
       }
-    }, { id: Number(ev.id), base: BASE });   // CHANGED
+    }, { id: Number(ev.id), base: BASE });
 
     if (!act || act.status !== 1) { console.log(`❌ Activation refused. Status=${act && act.status}.`); return null; }
 
@@ -1247,10 +1324,10 @@ module.exports = async function runBlocksEvent(page) {
       await playEvent(b.id, b.title);
     }
 
-    if (fbEvents.length === 0 && PRIORITY_EVENTS.length === 0 && !ACTIVATE_OTHERS) {   // CHANGED: nothing could ever be activated
+    if (fbEvents.length === 0 && cfg.rows.length === 0) {   // CHANGED: nothing could ever be activated
 
       console.log(DIVIDER);
-      console.log('⏸️ Blocks flashback activation is switched OFF (no priority events, ACTIVATE_OTHERS is false). Nothing is activated.');
+      console.log('⏸️ Blocks flashback activation is switched OFF (no rows from the sheet). Nothing is activated.');
 
     } else if (fbEvents.length === 0) {
 
@@ -1262,7 +1339,7 @@ module.exports = async function runBlocksEvent(page) {
       } else if (!h.emptyEventSlot) {
         console.log('⏭️ No empty flashback event slot is showing. Nothing is activated.');
       } else {
-        console.log('🔎 The flashback slot is empty. Looking for a blocks flashback to activate...');
+        console.log('🔎 The flashback slot is empty. Looking for a blocks flashback of your rows to activate...');
         const act = await tryActivate();
         if (act) {
           console.log(DIVIDER);
