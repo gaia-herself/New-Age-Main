@@ -10,11 +10,10 @@ const DIVIDER = '─────────────────────
 const runBurnEnergy = require('./burn-energy.js');
 const runSlotsEvent = require('./slots-event.js');
 const runPetTraining = require('./pet-train.js');
-const runTeleport = require('./teleport-activation.js');
+const runTeleportEvent = require('./teleport-event.js');   // CHANGED: one file for live + flashback (replaces teleport-activation.js and tele-live.js)
 const runGifts = require('./gifts-activation.js');
 const runBattlePassChests = require('./battlepass-chests.js');
 const runAccountInfo = require('./account-info.js');
-const runTeleportLive = require('./tele-live.js');
 const runMemoryLive = require('./memory-live.js');
 const runMemoryActivation = require('./memory-activation.js');
 const runOutfitBuyer = require('./outfit-buyer.js');
@@ -113,8 +112,7 @@ const scripts = [
   { name: 'Burn Energy', fn: runBurnEnergy, alwaysRun: true, skipWhenExtra: true },
   { name: 'Slots Event', fn: runSlotsEvent, alwaysRun: true },
   { name: 'Maps Event', fn: runMapsEvent, alwaysRun: true },
-  { name: 'Teleport Activation', fn: runTeleport, alwaysRun: true },
-  { name: 'Teleport Live', fn: runTeleportLive, alwaysRun: true },
+  { name: 'Teleport', fn: runTeleportEvent, alwaysRun: true },   // CHANGED: one entry for live + flashback (replaces 'Teleport Activation' and 'Teleport Live')
   { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
   { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: false },
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
