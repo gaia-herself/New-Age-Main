@@ -3,8 +3,9 @@
 // ================================================================
 // Same logic as the console snippet, rewritten for the repos (Playwright).
 // Runs on every normal run (every 30 minutes). Only the International main account does anything.
-// When the number of ladies you follow reaches FOLLOW_CAP (2000), UNFOLLOW_RANDOM_AT_CAP (500)
-// random ladies from your following list are unfollowed, then the run carries on.
+// When the number of ladies you follow reaches FOLLOW_CAP (2000), UNFOLLOW_RANDOM_AT_CAP random
+// ladies are unfollowed, then the run carries on. CHANGED: UNFOLLOW_RANDOM_AT_CAP is now 0 (off),
+// so at the cap nobody is unfollowed and following simply stops until you change the number.
 // The log is a short summary only (likes, follows, unfollows, following now, followers).
 // CHANGED: an "Already Liked" reply no longer stops the run, and a post is never liked twice in one run.
 // CHANGED: the run stops by itself after MAX_RUN_SECONDS (default 180 = 3 minutes).
@@ -27,8 +28,8 @@ module.exports = async function runLG(page) {
   const MAX_POSTS   = 200;   // Feed posts to LOOK at per run.
   const MAX_LIKES   = 200;   // Stop liking FEED posts after this many (profile likes are not counted).
   const MAX_FOLLOWS = 200;   // Stop following after this many per run.
-  const FOLLOW_CAP  = 2000;  // When you follow this many ladies, the random clean-up below happens.
-  const UNFOLLOW_RANDOM_AT_CAP = 500; // How many random ladies to unfollow when FOLLOW_CAP is reached. 0 = off.
+  const FOLLOW_CAP  = 2000;  // When you follow this many ladies, following stops (and the clean-up below runs, if it is on).
+  const UNFOLLOW_RANDOM_AT_CAP = 0; // CHANGED: was 500. How many random ladies to unfollow when FOLLOW_CAP is reached. 0 = off (nobody is unfollowed).
   const FEED_BATCH  = 5;     // Posts per feed request.
   const PROFILE_POSTS_PER_LADY = 20; // After a new follow, like up to this many of her newest posts. 0 = off.
   const COMMENT_RETRY_MS = 60000;    // After a comment rate-limit refusal, comments pause this long.
