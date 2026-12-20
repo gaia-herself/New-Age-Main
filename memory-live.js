@@ -5,6 +5,7 @@
 // Placeholder (decoration) tiles are read from the page and are NEVER flipped.
 // Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).
 // CHANGED: a FINISHED board no longer needs 0 free flips for the free Start (cooldown 0 is enough).
+// NEW: if every reward of the event is already owned (owned >= total), the run ends before any Start or flip.
 // ================================================================
 
 const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
@@ -28,6 +29,19 @@ const STATS_QUERY = `query getLadyGlobalData {
       credits
       dollars
       fashion_points
+    }
+  }
+}`;
+
+// NEW: read-only, only the reward counter of the event
+const EVENT_COUNT_QUERY = `query MemoryEventCount($eventId: Int!) {
+  memory(eventId: $eventId) {
+    EventInfo {
+      id
+      total_rewards_count {
+        total
+        owned
+      }
     }
   }
 }`;
@@ -201,6 +215,21 @@ module.exports = async function runMemoryLive(page) {
     return { emeralds: num(s.emeralds, 'emeralds'), credits: num(s.credits, 'diamonds') };
   }
 
+  // NEW: owned / total rewards of the event. Returns null if it cannot be read (then the run plays as before).
+  async function readEventCount() {
+    try {
+      const res = await runGraphQL({ operationName: 'MemoryEventCount', query: EVENT_COUNT_QUERY, variables: { eventId } });
+      if (res?.errors) { log(`⚠️ Reward count read returned errors. Playing as usual.`); return null; }
+      const c = res?.data?.memory?.EventInfo?.total_rewards_count;
+      const owned = Number(c?.owned), totalRewards = Number(c?.total);
+      if (!Number.isFinite(owned) || !Number.isFinite(totalRewards)) { log('⚠️ Reward count not readable. Playing as usual.'); return null; }
+      return { owned, total: totalRewards };
+    } catch (e) {
+      log(`⚠️ Reward count read failed (${e.message}). Playing as usual.`);
+      return null;
+    }
+  }
+
   async function readState() {
     const res = await runGraphQL({ operationName: 'MemoryEventData', query: MEMORY_EVENT_DATA_QUERY, variables: { eventId } });
     if (res?.errors) throw new Error(`MemoryEventData returned errors: ${JSON.stringify(res.errors)}`);
@@ -324,7 +353,7 @@ module.exports = async function runMemoryLive(page) {
   // ---------------------------- STEP: free Start ----------------------------
   async function startNewBoard() {
 
-    // NEW: true when every REAL tile (placeholders excluded) of the board we are on is opened.
+    // true when every REAL tile (placeholders excluded) of the board we are on is opened.
     // Only counts for the same board (same zone id) that was read at the start of this run.
     const boardFinished = (st) => {
       if (!st.zone || !Array.isArray(st.zone.map)) return false;
@@ -476,6 +505,13 @@ module.exports = async function runMemoryLive(page) {
 
     memoryUrl = `${BASE}/events/memory.php?event_id=${eventId}`;
     await page.goto(memoryUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    // NEW: everything in this event is already owned? Then there is nothing to play for. Stop before any Start or flip.
+    const count = await readEventCount();
+    if (count && count.total > 0 && count.owned >= count.total) {
+      log(`⭐ [Memory Live] Event complete (${count.owned}/${count.total} rewards owned). Nothing to play.`);
+      return;
+    }
 
     // 2) emerald check
     const stats = await getStats();
