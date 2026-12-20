@@ -1,22 +1,57 @@
 // ================================================================
 // 🚀 TELEPORT FLASHBACK EVENT — FULL INTEGRATED SINGLE FLOW
 // Activation (or detection) → Zone Detection → Zone Activation → Playing
-// NEW: a flashback that ends before the next free zone is deactivated,
-//      and the next event is activated in the same run (one extra pass).
-// NEW: only events with at least one uncompleted favourite zone are pushed
-//      forward for activation (zones are read before activating).
-// NEW: zone choice = favourite zones, then Lav (less favourite) zones,
-//      then the final-reward ranking.
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
-// CHANGED: the free flashback slot is read from the "Active flashbacks" section
-//          (the empty "1 Free flashback event" tile), not from every flashback
-//          banner in the header. Auto-unlocked flashbacks on new accounts sit in
-//          "New content" and do not use the slot.
+//
+// WHAT THIS FILE DOES, IN SIMPLE WORDS
+//   1) Looks at the header of the game: is a Teleport flashback already active?
+//        YES -> play it.
+//        NO, and the flashback slot is empty -> activate a new one (free only), then play it.
+//        NO, and the slot holds something else -> do nothing.
+//   2) Inside the event: if a zone is already active, play it.
+//        If not, and the daily zone entry is free, pick the best zone and enter it, then play.
+//        If the zone entry is paid, stop (and maybe deactivate the event, see "nothing more to get").
+//
+// NEW (SWITCH): ACTIVATE_NEW_FLASHBACK (see the settings block below).
+//      true  = as before: when the slot is empty, a new Teleport flashback is activated.
+//      false = an already active Teleport flashback is still played, but NO new one is
+//              activated. The slot stays empty (free for other scripts such as FMag or Blocks).
+//
+// Older changes kept:
+//   - a flashback that ends before the next free zone is deactivated,
+//     and the next event is activated in the same run (one extra pass).
+//   - only events with at least one uncompleted favourite zone are pushed
+//     forward for activation (zones are read before activating).
+//   - zone choice = favourite zones, then Lav (less favourite) zones,
+//     then the final-reward ranking.
+//   - the game address comes from process.env.LP_BASE (set by mspc.js after login).
+//   - the free flashback slot is read from the "Active flashbacks" section
+//     (the empty "1 Free flashback event" tile), not from every flashback
+//     banner in the header. Auto-unlocked flashbacks on new accounts sit in
+//     "New content" and do not use the slot.
 // ================================================================
 
 module.exports = async function runTeleport(page) {
 
-  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // NEW: this account's server
+  // This account's game address (set by mspc.js after login). The .com address is the fallback.
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
+
+
+  // ==============================================================
+  // 🔘 SWITCH (NEW (SWITCH))
+  // ==============================================================
+  //
+  // ACTIVATE_NEW_FLASHBACK
+  //   true  : when the flashback slot is empty, activate the next Teleport flashback
+  //           (this is how the script always worked).
+  //   false : never activate a NEW flashback. If a Teleport flashback is ALREADY active,
+  //           it is still played to the end. When it ends (or gets deactivated because
+  //           there is nothing more to get), the slot just stays empty.
+  //
+  // To change it: edit this one word, commit, then run syncForkExact so all repos get it.
+  // ==============================================================
+
+  const ACTIVATE_NEW_FLASHBACK = true;   // NEW (SWITCH)
+
 
   // ==============================================================
   // ⭐ MY FAVOURITES (this is the only block you need to edit)
@@ -24,7 +59,7 @@ module.exports = async function runTeleport(page) {
   //
   // PRIORITY_EVENTS : event ids in the order they should be activated.
   //                   The first one the game says can be activated wins.
-  //                   CHANGED: an event only counts as a priority event while
+  //                   An event only counts as a priority event while
   //                   at least one of its favourite zones is uncompleted.
   //                   Events whose favourites are all done fall back to the
   //                   normal order.
@@ -32,12 +67,12 @@ module.exports = async function runTeleport(page) {
   // FAVOURITE_ZONES : for an event id, the zone ids to play first, best
   //                   first. Finished zones are skipped automatically.
   //
-  // LAV_ZONES       : NEW. Less favourite zones, best first. Played only when
+  // LAV_ZONES       : less favourite zones, best first. Played only when
   //                   no favourite zone is left. After these, the normal
   //                   final-reward ranking (below) takes over.
   // ==============================================================
 
-  // CHANGED: rebuilt from your sheet (event priority column, ascending)
+  // Rebuilt from your sheet (event priority column, ascending)
   const PRIORITY_EVENTS = [
     402, 266, 553, 565, 534, 336, 423, 277, 486, 502,
     387, 95, 239, 290, 431, 434, 327, 522, 376, 456,
@@ -47,7 +82,7 @@ module.exports = async function runTeleport(page) {
     180
   ];
 
-  // CHANGED: rebuilt from your sheet (natural numbers, in rank order)
+  // Rebuilt from your sheet (natural numbers, in rank order)
   const FAVOURITE_ZONES = {
     402: [427, 424, 426, 423, 428],            // Music eras
     266: [521, 516, 519, 522],                 // Pearls
@@ -102,7 +137,7 @@ module.exports = async function runTeleport(page) {
     180: [1274]                                // Christmas Ice Skating
   };
 
-  // NEW: Lav (less favourite) zones from your sheet (decimals, ascending)
+  // Lav (less favourite) zones from your sheet (decimals, ascending)
   const LAV_ZONES = {
     402: [425],
     266: [518, 517, 520],
@@ -155,7 +190,7 @@ module.exports = async function runTeleport(page) {
   // If activating a priority event is refused, try at most this many before the normal order.
   const MAX_PRIORITY_ATTEMPTS = 5;
 
-  // NEW: safety margin for the "nothing more to get" check, in seconds (5 minutes).
+  // Safety margin for the "nothing more to get" check, in seconds (5 minutes).
   // A flashback is only deactivated when timeleft + margin <= seconds until the next free zone.
   const DEACTIVATE_MARGIN_SECONDS = 300;
 
@@ -193,15 +228,10 @@ module.exports = async function runTeleport(page) {
   // 🔑 AUTH TOKEN HELPER (for GraphQL requests)
   // ==============================================================
   //
-  // Your captured GraphQL request included an
-  // "authorization: Bearer <token>" header.
-  //
-  // I don't know for certain where the site stores this token
-  // client-side. This helper tries common localStorage key names.
-  //
-  // If the GraphQL calls below fail (401/403, or an "errors"
-  // field in the JSON), open DevTools → Application → Local
-  // Storage on the teleport page and tell me the real key name.
+  // The game's GraphQL requests carry an "authorization: Bearer <token>" header.
+  // This helper looks for the token in the browser's localStorage under the
+  // usual key names. If none is found, requests go out without a token
+  // (the session cookie may still be enough).
   // ==============================================================
 
   async function getAuthToken() {
@@ -230,13 +260,14 @@ module.exports = async function runTeleport(page) {
   // ==============================================================
   // 🧬 GENERIC GRAPHQL REQUEST HELPER
   // ==============================================================
+  // Sends one GraphQL request from inside the logged-in page and returns the JSON reply.
 
   async function runGraphQL({ operationName, query, variables }) {
 
     const token = await getAuthToken();
 
     return await page.evaluate(
-      async ({ operationName, query, variables, token, url }) => {   // CHANGED: url passed in
+      async ({ operationName, query, variables, token, url }) => {
 
         const headers = {
           'Content-Type': 'application/json',
@@ -247,7 +278,7 @@ module.exports = async function runTeleport(page) {
         }
 
         const res = await fetch(
-          url,   // CHANGED
+          url,
           {
             method: 'POST',
             headers,
@@ -269,7 +300,7 @@ module.exports = async function runTeleport(page) {
         return await res.json();
 
       },
-      { operationName, query, variables, token, url: `${BASE}/api/graphql/index.php` }   // CHANGED
+      { operationName, query, variables, token, url: `${BASE}/api/graphql/index.php` }
     );
   }
 
@@ -277,6 +308,8 @@ module.exports = async function runTeleport(page) {
   // ==============================================================
   // 💎 DIAMOND READER (used by the diamond guard around activation)
   // ==============================================================
+  // Before and after anything that could cost diamonds, the script reads the diamond count.
+  // If it ever goes DOWN, the script stops with an error.
 
   const STATS_QUERY = `query getLadyGlobalData {
   main {
@@ -316,6 +349,7 @@ module.exports = async function runTeleport(page) {
   // 📜 GRAPHQL QUERY / MUTATION STRINGS (copied from your capture)
   // ==============================================================
 
+  // Reads everything about one Teleport event: zones, active zone, free-entry time, etc.
   const TELEPORT_EVENT_INFO_QUERY = `query Teleport($eventId: Int!) {
   teleport {
     EventInfo(eventId: $eventId) {
@@ -455,6 +489,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 }`;
 
 
+  // Enters ("activates") one zone. Costs nothing when the daily entry is free.
   const ENTER_ZONE_MUTATION = `mutation EventTeleportEnterZone($eventId: Int, $zoneId: Int) {
   teleport {
     EnterZoneMutation(eventId: $eventId, zoneId: $zoneId) {
@@ -534,7 +569,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   }
 }`;
 
-  // NEW: deactivates the active flashback (same request the game's own button sends)
+  // Deactivates the active flashback (same request the game's own button sends)
   const DEACTIVATE_EVENT_MUTATION = `mutation DeactivateEvent($eventId: Int!) {
   globalevent {
     DeactivateEventMutation(eventId: $eventId) {
@@ -544,7 +579,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   }
 }`;
 
-  // NEW: seconds -> "15h 14m" for the log
+  // seconds -> "15h 14m" for the log
   function fmtDuration(totalSeconds) {
     const s = Math.max(0, Math.floor(totalSeconds));
     const h = Math.floor(s / 3600);
@@ -552,7 +587,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     return `${h}h ${m}m`;
   }
 
-  // NEW: read-only read of one event's zones (works for events that are not active).
+  // Read-only read of one event's zones (works for events that are not active).
   // Tries once more if the first read fails. Returns the zones list, or null after 2 failed tries.
   const ZONES_ONLY_QUERY = `query Teleport($eventId: Int!) {
   teleport {
@@ -601,8 +636,9 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
   // ==============================================================
   // 🎮 STEP 5 PLAY LOGIC
-  // Your solver, unchanged, now fed by the game's own grid data and
+  // Your solver, unchanged, fed by the game's own grid data and
   // clicking through requests instead of real mouse clicks.
+  // It runs while there are emerald tries left in the active zone.
   // ==============================================================
 
   async function playTeleportGame(teleportUrl) {
@@ -610,6 +646,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     console.log("🌐 Navigating to teleport event page...");
     await page.goto(teleportUrl, { waitUntil: 'domcontentloaded' });
 
+    // A click costs emeralds, so with fewer than 3 emeralds nothing is played.
     const emeraldText = await page.textContent('#player-emeralds');
     const emeralds = parseInt(emeraldText.replace(/\D/g, ''), 10);
     console.log('💎 Emeralds:', emeralds);
@@ -699,9 +736,11 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     const key = ([r, c]) => `${r},${c}`;
     const randomPick = arr => arr[Math.floor(Math.random() * arr.length)];
 
+    // ---- main loop: one click per round, until the tries are used up
     while (tries > 0) {
       const grid = mapToGrid(currentMap);
 
+      // sort every cell into its type
       const sets = { block: [], reward: [], empty: [], hint: [], untouched: [] };
       grid.forEach(c => {
         const [r, c0] = getCoords(c.idx);
@@ -715,6 +754,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       const hintSet = toMap(sets.hint);
       const untouchedSet = toMap(sets.untouched);
 
+      // "bigBlock" = every cell that cannot hold a reward (blocks and their neighbours)
       const bigBlock = new Set();
       blockSet.forEach(k => {
         const [r, c0] = k.split(',').map(Number);
@@ -727,7 +767,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       const sacrificialHint = new Set([...hintSet].filter(h => bigBlock.has(h)));
       const laggingHint = new Set([...hintSet].filter(h => !bigBlock.has(h)));
       const qualifiedUntouch = new Set([...untouchedSet].filter(u => !bigBlock.has(u)));
-      const highProb = new Set([...laggingHint, ...qualifiedUntouch]);
+      const highProb = new Set([...laggingHint, ...qualifiedUntouch]);   // best cells to click
 
       const totalCheck = bigBlock.size + rewardSet.size + emptySet.size + laggingHint.size + qualifiedUntouch.size;
       const altCheck = bigBlock.size + rewardSet.size + emptySet.size + highProb.size;
@@ -857,20 +897,19 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // Whichever branch runs below (CASE 1 or CASE 2), it will
   // populate this single variable with the event id. Steps 1–5
   // further down use THIS variable.
-  // NEW: it is declared here (outside runFlow) because the flow below
-  // can now run twice (second pass after a deactivation).
+  // It is declared here (outside runFlow) because the flow below
+  // can run twice (second pass after a deactivation).
   // --------------------------------------------------------------
 
   let eventId;
 
 
   // ================================================================
-  // NEW: THE WHOLE FLOW IS NOW INSIDE runFlow(allowDeactivate)
+  // THE WHOLE FLOW IS INSIDE runFlow(allowDeactivate)
   //   - first pass:  allowDeactivate = true
   //   - second pass: allowDeactivate = false (runs only after a deactivation)
   // runFlow returns 'deactivated' when it deactivated a flashback,
-  // otherwise it returns nothing (same as before).
-  // The code inside is the same as before except the blocks marked NEW.
+  // otherwise it returns nothing.
   // ================================================================
 
   async function runFlow(allowDeactivate) {
@@ -884,7 +923,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   try {
 
     await page.goto(
-      `${BASE}/guild.php`,   // CHANGED
+      `${BASE}/guild.php`,
       {
         waitUntil: 'domcontentloaded',
         timeout: 60000
@@ -901,12 +940,12 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
   // ==============================================================
-  // DETECT CURRENTLY ACTIVE FLASHBACK EVENT   (CHANGED)
+  // DETECT CURRENTLY ACTIVE FLASHBACK EVENT
   //   - a TELEPORT flashback banner anywhere in the header → play it
   //     (in your slot, or auto-unlocked on a new account)
   //   - no teleport flashback, and the empty "1 Free flashback event"
   //     tile is shown in "Active flashbacks" → the slot is free,
-  //     activate one (free only)
+  //     activate one (free only) ... unless the SWITCH is false
   //   - no teleport flashback and no empty tile → something is in your
   //     slot (or the page looks different), do nothing
   // ==============================================================
@@ -917,7 +956,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
   const activeFlashbackEvents = await activeFlashbackElement.count();
 
-  // CHANGED: the free slot is shown as an empty tile in the "Active flashbacks" section
+  // The free slot is shown as an empty tile in the "Active flashbacks" section
   const freeEventSlotCount = await page.locator(
     '#header-events-container .flashbacks-slots .header-banner-empty-flashback-js.event_types'
   ).count();
@@ -926,6 +965,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // --------------------------------------------------------------
   // CASE 1
   // A TELEPORT flashback event is already active.
+  // It is ALWAYS played, whatever the switch says.
   // --------------------------------------------------------------
 
   if (activeFlashbackEvents > 0) {
@@ -956,18 +996,18 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     eventId = Number(activeFlashbackEvent.id);
 
-  } else if (freeEventSlotCount === 0) {   // CHANGED
+  } else if (freeEventSlotCount === 0) {
 
 
     // --------------------------------------------------------------
-    // CASE 1b   (CHANGED)
+    // CASE 1b
     // No teleport flashback, and the flashback slot is NOT shown as
     // free. Another event is in the slot (or the page looks different).
     // Activating now could cost diamonds, so do nothing.
     // --------------------------------------------------------------
 
     console.log(
-      '⏭️ The flashback slot is not free (no empty "Free flashback event" tile). Teleport does nothing, so no diamonds are spent.'   // CHANGED
+      '⏭️ The flashback slot is not free (no empty "Free flashback event" tile). Teleport does nothing, so no diamonds are spent.'
     );
 
     return;
@@ -976,12 +1016,28 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
     // --------------------------------------------------------------
-    // CASE 2   (CHANGED: reached when the empty slot tile is shown)
+    // CASE 2
     // No teleport flashback is active and the slot is free.
-    // Continue to Teleport event request.
+    // Continue to the Teleport event request.
     // --------------------------------------------------------------
 
-    console.log('🆓 The flashback slot is free (empty "Free flashback event" tile). Looking for a Teleport event to activate.');   // CHANGED
+    console.log('🆓 The flashback slot is free (empty "Free flashback event" tile). Looking for a Teleport event to activate.');
+
+
+    // ==============================================================
+    // 🔘 THE GATE (NEW (SWITCH))
+    // If the switch is false, we stop right here: nothing new is activated.
+    // The slot stays empty, so other scripts (FMag, Blocks) can use it.
+    // This also covers the second pass after a deactivation.
+    // ==============================================================
+
+    if (!ACTIVATE_NEW_FLASHBACK) {   // NEW (SWITCH)
+
+      console.log('⏸️ ACTIVATE_NEW_FLASHBACK is false. No new Teleport flashback is activated. The slot stays free.');   // NEW (SWITCH)
+
+      return;   // NEW (SWITCH)
+
+    }   // NEW (SWITCH)
 
 
     // ==============================================================
@@ -993,10 +1049,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     try {
 
-      eventsResponse = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
+      eventsResponse = await page.evaluate(async (base) => {
 
         const response = await fetch(
-          `${base}/ajax/events.php`,   // CHANGED
+          `${base}/ajax/events.php`,
           {
             method: 'POST',
 
@@ -1019,7 +1075,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
         return await response.json();
 
-      }, BASE);   // CHANGED
+      }, BASE);
 
 
       console.log(
@@ -1139,7 +1195,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
       try {
 
-        const allEvents = await page.evaluate(async (base) => {   // CHANGED: the server address is passed in
+        const allEvents = await page.evaluate(async (base) => {
 
           const out = [];
           let offset = 0;
@@ -1147,7 +1203,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
           for (let i = 0; i < 30; i++) {
 
             const response = await fetch(
-              `${base}/ajax/events.php`,   // CHANGED
+              `${base}/ajax/events.php`,
               {
                 method: 'POST',
 
@@ -1193,7 +1249,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
           return out;
 
-        }, BASE);   // CHANGED
+        }, BASE);
 
 
         const activatable = new Map();
@@ -1255,7 +1311,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
     // ==============================================================
-    // NEW: ONLY EVENTS WITH AN UNCOMPLETED FAVOURITE ZONE STAY PRIORITY
+    // ONLY EVENTS WITH AN UNCOMPLETED FAVOURITE ZONE STAY PRIORITY
     // For each free priority event (best first) the zones are read
     // (read-only, works for events that are not active). An event whose
     // favourite zones are all done is dropped to the normal order.
@@ -1363,7 +1419,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     }
 
 
-    // NEW: nothing left to try (all priority events were dropped and no normal event is free)
+    // Nothing left to try (all priority events were dropped and no normal event is free)
     if (candidates.length === 0) {
 
       console.log('🚀 No Teleport event to activate after the favourite-zone check. Skipping.');
@@ -1403,10 +1459,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
       try {
 
-        activationResponse = await page.evaluate(async ({ id, base }) => {   // CHANGED: the server address is passed in
+        activationResponse = await page.evaluate(async ({ id, base }) => {
 
           const response = await fetch(
-            `${base}/ajax/events.php`,   // CHANGED
+            `${base}/ajax/events.php`,
             {
               method: 'POST',
 
@@ -1426,7 +1482,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
           return await response.json();
 
-        }, { id: cand.id, base: BASE });   // CHANGED
+        }, { id: cand.id, base: BASE });
 
 
       } catch (error) {
@@ -1492,16 +1548,16 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // 🔁 STEPS 1–5 — SINGLE, SHARED
   // ================================================================
   //
-  // At this point, `eventId` has been populated by whichever
+  // At this point, `eventId` has been filled by whichever
   // branch ran above (CASE 1 or CASE 2).
   // ================================================================
 
 
   // ----------------------------------------------------------------
-  // STEP 1 — Go to event URL
+  // STEP 1 — Go to the event page
   // ----------------------------------------------------------------
 
-  const teleportUrl = `${BASE}/events/teleport.php?event_id=${eventId}`;   // CHANGED
+  const teleportUrl = `${BASE}/events/teleport.php?event_id=${eventId}`;
 
   console.log(`🌐 [Step 1] Navigating to event URL: ${teleportUrl}`);
 
@@ -1557,7 +1613,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
   // ----------------------------------------------------------------
-  // STEP 3 — Activity determination
+  // STEP 3 — Is a zone already active? Is the zone entry free?
   // ----------------------------------------------------------------
 
   // ---------- CASE 1 of Step 3: a zone is already active ----------
@@ -1580,7 +1636,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   console.log('🔎 [Step 3] No zone currently active. Checking activation type...');
 
 
-  // ---------- Subcase 2.1 of Step 3: paid activation ----------
+  // ---------- Subcase 2.1 of Step 3: paid zone entry ----------
 
   if (eventInfo.next_free_game_time && eventInfo.next_free_game_time !== 0) {
 
@@ -1590,7 +1646,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
     // ============================================================
-    // NEW: "NOTHING MORE TO GET" CHECK
+    // "NOTHING MORE TO GET" CHECK
     // Deactivate ONLY when ALL of these are true:
     //   - first pass (allowDeactivate)
     //   - the event is a flashback and the game allows deactivating it
@@ -1599,6 +1655,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     //   - timeleft + margin <= seconds until next_free_game_time
     //     (the event ends before the free zone could come back)
     // If any number is missing, nothing is deactivated.
+    //
+    // NOTE (SWITCH): this check is NOT blocked by ACTIVATE_NEW_FLASHBACK.
+    // With the switch false, a finished-for-practical-purposes flashback is
+    // still deactivated to free the slot, but the second pass then activates nothing.
     // ============================================================
 
     if (allowDeactivate) {
@@ -1692,7 +1752,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   }
 
 
-  // ---------- Subcase 2.2 of Step 3: free activation ----------
+  // ---------- Subcase 2.2 of Step 3: free zone entry ----------
 
   console.log('🆓 [Step 3.2] Zone activation is FREE. Gathering uncompleted zones...');
 
@@ -1719,7 +1779,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // Favourite zones of this event (if any), best first
   const favOrder = (FAVOURITE_ZONES[eventId] || []).map(Number);
 
-  // NEW: Lav (less favourite) zones of this event (if any), best first
+  // Lav (less favourite) zones of this event (if any), best first
   const lavOrder = (LAV_ZONES[eventId] || []).map(Number);
 
   const uncompletedZones = zonesInfo
@@ -1739,7 +1799,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       // position in your favourite list for this event (-1 = not a favourite zone)
       const favIndex = favOrder.indexOf(Number(z.id));
 
-      // NEW: position in your Lav list for this event (-1 = not a Lav zone)
+      // position in your Lav list for this event (-1 = not a Lav zone)
       const lavIndex = lavOrder.indexOf(Number(z.id));
 
       return { id: z.id, name: z.name, rank, finalType, favIndex, lavIndex };
@@ -1761,14 +1821,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
   // ----------------------------------------------------------------
   // STEP 4 — Activate the best uncompleted zone
   //   1) your favourite zones for this event, best first
-  //   2) NEW: your Lav zones for this event, best first
+  //   2) your Lav zones for this event, best first
   //   3) otherwise the best final-reward rank, ties by game order
   //   4) otherwise the first zone
   // ----------------------------------------------------------------
 
   const favZones = uncompletedZones.filter(z => z.favIndex !== -1);
 
-  const lavZones = uncompletedZones.filter(z => z.lavIndex !== -1);   // NEW
+  const lavZones = uncompletedZones.filter(z => z.lavIndex !== -1);
 
   let chosenZone;
 
@@ -1784,7 +1844,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       `${favZones.length} favourite zone(s) left).`
     );
 
-  } else if (lavZones.length > 0) {   // NEW
+  } else if (lavZones.length > 0) {
 
     chosenZone = lavZones.reduce(
       (best, z) => (z.lavIndex < best.lavIndex ? z : best),
@@ -1866,12 +1926,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
   console.log('🏁 Teleport flow finished.');
 
-  } // NEW: end of runFlow
+  } // end of runFlow
 
 
   // ================================================================
-  // NEW: MAIN. First pass may deactivate; if it did, one second pass
+  // MAIN. First pass may deactivate; if it did, one second pass
   // (which never deactivates) activates the next event and plays it.
+  // With ACTIVATE_NEW_FLASHBACK = false, the second pass stops at the gate
+  // and activates nothing.
   // ================================================================
 
   const firstResult = await runFlow(true);
