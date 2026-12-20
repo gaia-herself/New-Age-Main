@@ -18,11 +18,16 @@ on:
         required: false
         default: ''
         type: string
-      quick_check:                                   # NEW
-        description: 'Quick outfit check: only Outfit Buyer + Follower, then send the doll picture. true / false'   # NEW
+      fmag_config:                                   # NEW
+        description: 'FMag event list (JSON, sent by the trigger GAS). Leave empty to switch FMag off.'   # NEW
         required: false                              # NEW
-        default: 'false'                             # NEW
+        default: ''                                  # NEW
         type: string                                 # NEW
+      quick_check:
+        description: 'Quick outfit check: only Outfit Buyer + Follower, then send the doll picture. true / false'
+        required: false
+        default: 'false'
+        type: string
 
 jobs:
   run-mspc:
@@ -79,7 +84,8 @@ jobs:
           RUN_EXTRA: ${{ github.event.inputs.run_extra || 'false' }}
           MAPS_CONFIG: ${{ github.event.inputs.maps_config || '' }}
           SLOTS_CONFIG: ${{ github.event.inputs.slots_config || '' }}
-          QUICK_CHECK: ${{ github.event.inputs.quick_check || 'false' }}   # NEW
+          FMAG_CONFIG: ${{ github.event.inputs.fmag_config || '' }}   # NEW
+          QUICK_CHECK: ${{ github.event.inputs.quick_check || 'false' }}
           BOARD_PUBLISH: 1
           MAIN_LADY_ID: 8884227                                                 # 1-International is the main
 
