@@ -6,7 +6,7 @@
 //   [{"id":533,"name":"On top","zones":[4,1,3],"itemZones":[{"zone":3,"items":[29563]}]}]
 // "zones" = positions 1..N in the game's zone list, in YOUR order (plain and item zones together).
 // The FIRST zone is the priority-1 zone of that event (it gets the free boosters).
-// NEW: "itemZones" = zones that are only worth playing while a target item is missing.
+// "itemZones" = zones that are only worth playing while a target item is missing.
 //
 // Per listed event:
 //   live banner / active flashback -> play it
@@ -14,16 +14,16 @@
 //   no banner, slot empty -> activate (free only), then play
 // Entering: only when next_free_game_time is 0 (never a paid entry).
 //   Drawn zone not on your list -> exit at once.
-//   NEW: drawn ITEM zone whose target items are all owned -> exit at once, no extension.
+//   Drawn ITEM zone whose target items are all owned -> exit at once, no extension.
 //   Drawn zone on your list (plain, or item zone with a missing target) -> buy +4h (10 emeralds),
 //   play with strategy A / B. An item target never changes HOW a zone is played.
-//   NEW: a zone we are already inside is always continued (the check is only for a fresh entry).
+//   A zone we are already inside is always continued (the check is only for a fresh entry).
 // Clicks: only when emerald tries are above 0. A diamond click is never sent.
-// NEW: a plain zone is done when owned = total. An item zone is done when its target items are owned.
+// A plain zone is done when owned = total. An item zone is done when its target items are owned.
 // Finished: all listed zones done -> flashback deactivated (live only logged).
 // Nothing more to get: no zone active, next entry not free, flashback ends
 // before that entry returns -> deactivated (so the slot is freed).
-// Shapes: the page drawing wins, the table is only the backup (NEW).
+// Shapes: the page drawing wins, the table is only the backup.
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -57,7 +57,7 @@ module.exports = async function runFMagEvent(page) {
       zonesRaw.map(z => Number(String(z).trim())).forEach(z => { if (Number.isInteger(z) && z >= 1 && !zones.includes(z)) zones.push(z); });
       if (!Number.isInteger(id) || id <= 0 || zones.length === 0) { console.log(`⚠️ Skipping a config entry with no usable id or zones: id=${e && e.id}`); continue; }
 
-      // NEW: item zones -> map zone position -> target item ids
+      // item zones -> map zone position -> target item ids
       const itemMap = {};
       if (Array.isArray(e && e.itemZones)) {
         e.itemZones.forEach(iz => {
@@ -68,7 +68,7 @@ module.exports = async function runFMagEvent(page) {
         });
       }
 
-      out.push({ id, name: (e && e.name) || '', zones, itemMap });   // CHANGED: itemMap added
+      out.push({ id, name: (e && e.name) || '', zones, itemMap });
     }
     return out.length ? out : null;
   }
@@ -145,7 +145,7 @@ module.exports = async function runFMagEvent(page) {
     extend: 'zone_info{id additional_time_info{can_buy_time price{credits emeralds}}}'
   };
 
-  // NEW: light read used before activating (works on inactive events): counts and item ownership per zone
+  // light read used before activating (works on inactive events): counts and item ownership per zone
   const PRECHECK_QUERY = `query FashionMagazine($eventId: Int!){fashionmagazine{EventInfo(eventId:$eventId){zones_info{id total_rewards_count{total owned} rewards{regular{id owned_amount}}}}}}`;
 
   const ENTER_Q = `mutation EventFashionMagazineEnterRandomZone($eventId: Int!) {
@@ -325,14 +325,14 @@ module.exports = async function runFMagEvent(page) {
   }
 
   // ==============================================================
-  // 🎯 NEW: YOUR ZONES, ITEM TARGETS AND THE "DONE" RULE
+  // 🎯 YOUR ZONES, ITEM TARGETS AND THE "DONE" RULE
   // ==============================================================
   // A listed zone is { pos, id, name, items } where items is null for a plain zone
   // or the list of target item ids for an item zone.
   // Plain zone: pending while owned < total.
   // Item zone: pending while owned < total AND at least one target item is not owned yet.
 
-  function buildWanted(entry, zones, quiet) {   // NEW
+  function buildWanted(entry, zones, quiet) {
     const out = [];
     entry.zones.forEach(pos => {
       const zz = zones[pos - 1];
@@ -356,13 +356,13 @@ module.exports = async function runFMagEvent(page) {
 
   const zoneOfW = (zones, w) => zones.find(x => Number(x.id) === w.id);
 
-  function zoneCounts(zones, w) {   // NEW
+  function zoneCounts(zones, w) {
     const zz = zoneOfW(zones, w);
     const t = zz && zz.total_rewards_count;
     return { owned: Number(t && t.owned), total: Number(t && t.total) };
   }
 
-  function missingOf(zones, w) {   // NEW: target items not owned in any colour
+  function missingOf(zones, w) {   // target items not owned in any colour
     if (!w.items) return [];
     const zz = zoneOfW(zones, w);
     const regular = (zz && zz.rewards && Array.isArray(zz.rewards.regular)) ? zz.rewards.regular : [];
@@ -373,13 +373,13 @@ module.exports = async function runFMagEvent(page) {
   }
 
   // the zone itself still has something to give (readable counts, owned < total)
-  function zoneIsOpen(zones, w) {   // NEW
+  function zoneIsOpen(zones, w) {
     const c = zoneCounts(zones, w);
     return Number.isFinite(c.owned) && Number.isFinite(c.total) && c.total > 0 && c.owned < c.total;
   }
 
   // worth playing for the list: zone open, and (plain zone, or an item zone with a missing target)
-  function isPendingW(zones, w) {   // NEW
+  function isPendingW(zones, w) {
     if (!zoneIsOpen(zones, w)) return false;
     if (w.items && missingOf(zones, w).length === 0) return false;
     return true;
@@ -392,9 +392,9 @@ module.exports = async function runFMagEvent(page) {
   const BASE_SHAPES = {
     1: [[0,0]], 2: [[0,0],[0,1]], 3: [[0,0],[0,1],[0,2]], 4: [[0,0],[0,1],[0,2],[0,3]], 5: [[0,0],[0,1],[0,2],[0,3],[0,4]],
     6: [[0,0],[0,1],[0,2],[1,0]], 7: [[0,0],[0,1],[0,2],[0,3],[1,0]], 8: [[0,0],[1,0],[1,1]],
-    9: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],   // NEW: 3x3 (seen in-game; backup only)
+    9: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],   // 3x3 (seen in-game; backup only)
     10: [[0,0],[0,1],[1,0],[1,1]],
-    11: [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1]]                     // NEW: 2x3 (read from the page)
+    11: [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1]]                     // 2x3 (read from the page)
   };
   const norm = cs => { const mr = Math.min(...cs.map(c => c[0])), mc = Math.min(...cs.map(c => c[1])); return cs.map(c => [c[0]-mr, c[1]-mc]).sort((a,b) => a[0]-b[0] || a[1]-b[1]); };
   const key = cs => norm(cs).map(c => c.join(',')).join(';');
@@ -439,11 +439,11 @@ module.exports = async function runFMagEvent(page) {
     const dom = await pageShapes();
     const items = zi.rewards.regular.map((it, i) => ({ id: it.id, fig: it.figures && it.figures[0], owned: Number(it.owned_amount) > 0, idx: i }));
     const shapes = {};
-    const domOk = dom.length === items.length;   // NEW: the page drawing is only trusted when it lines up with the item list
+    const domOk = dom.length === items.length;   // the page drawing is only trusted when it lines up with the item list
     items.forEach(it => {
       if (shapes[it.fig]) return;
       let s = null;
-      // CHANGED: the page drawing wins, the table is only the backup
+      // the page drawing wins, the table is only the backup
       if (domOk && dom[it.idx] && dom[it.idx].some(n => n > 0)) {
         s = [];
         dom[it.idx].forEach((n, r) => { for (let c = 0; c < n; c++) s.push([r, c]); });
@@ -635,15 +635,15 @@ module.exports = async function runFMagEvent(page) {
     console.log(`📰 ${ev.title} (${eventId}) | flashback: ${ev.is_flashback} | can be played: ${ev.can_be_played} | next free entry: ${ev.next_free_game_time}`);
     if (ev.can_be_played !== true) { console.log('⏭️ The game says this event cannot be played right now. Skipping.'); return; }
 
-    const wanted = buildWanted(entry, ev.zones_info, false);   // CHANGED: knows item zones
+    const wanted = buildWanted(entry, ev.zones_info, false);
     if (wanted.length === 0) { console.log('⏭️ None of your zone numbers match a zone of this event. Skipping.'); return; }
     const priorityOneId = wanted[0].id;
-    const wantedOf = id => wanted.find(w => w.id === id) || null;   // NEW
+    const wantedOf = id => wanted.find(w => w.id === id) || null;
 
-    const counts = e => wanted.map(w => { const c = zoneCounts(e.zones_info, w); return { w, owned: c.owned, total: c.total }; });   // CHANGED
-    const pendingOf = e => wanted.filter(w => isPendingW(e.zones_info, w));   // CHANGED: item zones are done when their targets are owned
+    const counts = e => wanted.map(w => { const c = zoneCounts(e.zones_info, w); return { w, owned: c.owned, total: c.total }; });
+    const pendingOf = e => wanted.filter(w => isPendingW(e.zones_info, w));
 
-    // NEW: tracking lines for item targets
+    // tracking lines for item targets
     const itemLine = (e, now) => wanted.filter(w => w.items).map(w => {
       const c = zoneCounts(e.zones_info, w);
       const miss = missingOf(e.zones_info, w);
@@ -657,19 +657,19 @@ module.exports = async function runFMagEvent(page) {
     console.log('📊 Progress: ' + counts(ev).map(x => `${x.w.name} ${x.owned}/${x.total}`).join(' | '));
     if (wanted.some(w => w.items)) console.log('🎯 Item targets: ' + itemLine(ev, false));
 
-    // NEW: are we already inside a listed zone that still has something to give?
+    // are we already inside a listed zone that still has something to give?
     const insideId = (ev.active_zone_id !== null && ev.active_zone_id !== undefined) ? Number(ev.active_zone_id) : null;
     const insideW = insideId !== null ? wantedOf(insideId) : null;
     const insideOpen = !!insideW && zoneIsOpen(ev.zones_info, insideW);
 
     const pending = pendingOf(ev);
-    // CHANGED: a visit already started is never cut short, so only finish when we are not inside an open listed zone
+    // a visit already started is never cut short, so only finish when we are not inside an open listed zone
     if (pending.length === 0 && !insideOpen) { await finishEvent(eventId, ev); return; }
 
     // ---- already inside a zone?
     if (insideId !== null) {
       if (insideOpen) {
-        console.log(`📍 Already inside a listed zone (${insideId}). Continuing there.`);   // CHANGED: no target check mid-visit
+        console.log(`📍 Already inside a listed zone (${insideId}). Continuing there.`);
         await playZone(eventId, entry, ev, insideId === priorityOneId);
       } else {
         console.log(`ℹ️ Inside zone ${insideId}, which is finished or not on your list. Leaving it.`);
@@ -695,12 +695,12 @@ module.exports = async function runFMagEvent(page) {
       const drawn = Number(m.zone_info.id);
       console.log(`🎯 The game picked zone ${drawn} "${m.zone_info.name}".`);
 
-      // CHANGED: three reasons to leave at once, each with its own log line
+      // three reasons to leave at once, each with its own log line
       const dw = wantedOf(drawn);
       let leaveWhy = null;
       if (!dw) leaveWhy = 'Not on your list. Leaving at once.';
       else if (!zoneIsOpen(ev.zones_info, dw)) leaveWhy = 'This zone is already complete. Leaving at once.';
-      else if (dw.items && missingOf(ev.zones_info, dw).length === 0) leaveWhy = `Item zone: every target item (${dw.items.join(',')}) is already owned. Leaving at once, no extension bought.`;   // NEW
+      else if (dw.items && missingOf(ev.zones_info, dw).length === 0) leaveWhy = `Item zone: every target item (${dw.items.join(',')}) is already owned. Leaving at once, no extension bought.`;
 
       if (leaveWhy) {
         console.log(`↩️ ${leaveWhy}`);
@@ -710,14 +710,15 @@ module.exports = async function runFMagEvent(page) {
         return;
       }
 
-      if (dw.items) console.log(`🎯 Item zone: target item(s) still missing: ${missingOf(ev.zones_info, dw).join(',')}. Playing it like any other zone.`);   // NEW
+      if (dw.items) console.log(`🎯 Item zone: target item(s) still missing: ${missingOf(ev.zones_info, dw).join(',')}. Playing it like any other zone.`);
       ev = await readState(eventId);
       await playZone(eventId, entry, ev, drawn === priorityOneId);
     }
 
     // ---- after playing: is everything on your list done?
     ev = await readState(eventId);
-    if (wanted.some(w => w.items)) console.log('🎯 Item targets now: ' + itemLine(ev, true));   // NEW
+    console.log('📊 Progress now: ' + counts(ev).map(x => `${x.w.name} ${x.owned}/${x.total}`).join(' | '));   // NEW (Part C)
+    if (wanted.some(w => w.items)) console.log('🎯 Item targets now: ' + itemLine(ev, true));
     if (pendingOf(ev).length === 0) await finishEvent(eventId, ev);
   }
 
@@ -758,7 +759,7 @@ module.exports = async function runFMagEvent(page) {
       return false;
     }
 
-    // NEW: is there anything left on YOUR list? (zones and item targets). If the read fails we carry on, the free check above still protects us.
+    // is there anything left on YOUR list? (zones and item targets). If the read fails we carry on, the free check above still protects us.
     try {
       const pres = await runGraphQL({ operationName: 'FashionMagazine', query: PRECHECK_QUERY, variables: { eventId } });
       const pe = pres && pres.data && pres.data.fashionmagazine && pres.data.fashionmagazine.EventInfo;
@@ -803,8 +804,8 @@ module.exports = async function runFMagEvent(page) {
   async function pass(allowDeact) {
     for (const entry of config) {
       console.log(DIVIDER);
-      const itemTxt = Object.keys(entry.itemMap).length ? ` | item zones: ${Object.keys(entry.itemMap).map(z => `${z}(${entry.itemMap[z].join(',')})`).join(' ; ')}` : '';   // NEW
-      console.log(`📰 Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | zone numbers: ${entry.zones.join(',')}${itemTxt}`);   // CHANGED
+      const itemTxt = Object.keys(entry.itemMap).length ? ` | item zones: ${Object.keys(entry.itemMap).map(z => `${z}(${entry.itemMap[z].join(',')})`).join(' ; ')}` : '';
+      console.log(`📰 Event ${entry.id}${entry.name ? ' (' + entry.name + ')' : ''} | zone numbers: ${entry.zones.join(',')}${itemTxt}`);
       const header = await readHeader();
       const banner = header.banners.find(b => b.id === entry.id);
       if (banner) {
