@@ -21,6 +21,9 @@
 //   "nothing more to get" check and the second pass (after a deactivation) are kept.
 //   A zone that is already active is always continued.
 // Zone numbers = positions in the game's zone list (1 = first).
+//
+// NEW safety: before EVERY click at least 3 emeralds must be left. After every click the emeralds
+// and diamonds come from the game's reply; diamonds must never drop (checked on clicks and zone entry).
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -30,6 +33,7 @@ module.exports = async function runTeleportEvent(page) {
 
   const MAX_PRIORITY_ATTEMPTS = 5;
   const DEACTIVATE_MARGIN_SECONDS = 300;   // nothing-more-to-get margin (5 minutes)
+  const MIN_EMERALDS_PER_CLICK = 3;        // NEW: a click needs at least this many emeralds left
 
   // Priority order of final reward types (best first). Anything not listed ranks last.
   const FINAL_PRIORITY = [
@@ -174,7 +178,7 @@ module.exports = async function runTeleportEvent(page) {
 
 
   // ==============================================================
-  // 💎 DIAMOND READER
+  // 💎 EMERALD / DIAMOND READERS
   // ==============================================================
 
   const STATS_QUERY = `query getLadyGlobalData {
@@ -188,7 +192,8 @@ module.exports = async function runTeleportEvent(page) {
   }
 }`;
 
-  async function getDiamonds() {
+  // NEW: emeralds and diamonds together
+  async function getStats() {
 
     const res = await runGraphQL({
       operationName: 'getLadyGlobalData',
@@ -197,16 +202,26 @@ module.exports = async function runTeleportEvent(page) {
     });
 
     if (res?.errors) {
-      throw new Error(`Diamond read returned errors: ${JSON.stringify(res.errors)}`);
+      throw new Error(`Stats read returned errors: ${JSON.stringify(res.errors)}`);
     }
 
-    const credits = Number(res?.data?.main?.LadyStatsInfo?.credits);
+    const s = res?.data?.main?.LadyStatsInfo;
+    const emeralds = Number(s?.emeralds);
+    const credits = Number(s?.credits);
 
-    if (!Number.isFinite(credits)) {
-      throw new Error('Could not read the diamond count from the game.');
+    if (!Number.isFinite(emeralds) || !Number.isFinite(credits)) {
+      throw new Error('Could not read emeralds / diamonds from the game.');
     }
 
-    return credits;
+    return { emeralds, credits };
+
+  }
+
+  async function getDiamonds() {
+
+    const st = await getStats();   // CHANGED: uses getStats
+
+    return st.credits;
 
   }
 
@@ -562,6 +577,8 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     console.log(`🎯 [${tag}] ${stepName}: activating zone: ${zone.name} (ID ${zone.id})`);
 
+    const diamondsBefore = await getDiamonds();   // NEW: diamond guard around the zone entry
+
     let enterResponse;
 
     try {
@@ -599,7 +616,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     }
 
-    console.log(`✅ [${tag}] Zone "${zone.name}" activated successfully.`);
+    // NEW: diamonds must not have gone down
+    const diamondsAfter = await getDiamonds();
+
+    if (diamondsAfter < diamondsBefore) {
+      throw new Error(`DIAMONDS WENT DOWN on zone entry (${diamondsBefore} -> ${diamondsAfter}). Stopping everything.`);
+    }
+
+    console.log(`✅ [${tag}] Zone "${zone.name}" activated successfully. Diamonds ${diamondsAfter} (no change).`);
 
   }
 
@@ -617,9 +641,9 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
     // A click costs emeralds, so with fewer than 3 emeralds nothing is played.
     const emeraldText = await page.textContent('#player-emeralds');
-    const emeralds = parseInt(emeraldText.replace(/\D/g, ''), 10);
-    console.log(`💎 ${P} Emeralds:`, emeralds);
-    if (emeralds < 3) {
+    const emeraldsOnPage = parseInt(emeraldText.replace(/\D/g, ''), 10);
+    console.log(`💎 ${P} Emeralds:`, emeraldsOnPage);
+    if (emeraldsOnPage < MIN_EMERALDS_PER_CLICK) {   // CHANGED: uses the constant
       console.log(`➡️ ${P} Not enough emeralds. Exiting.`);
       return;
     }
@@ -645,6 +669,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       return;
     }
 
+    // NEW: running emerald count and the starting diamond count (from the game, not the page text)
+    const startStats = await getStats();
+    let emeralds = startStats.emeralds;
+    const diamondsStart = startStats.credits;
+    let stopForEmeralds = false;
+
+    console.log(`💎 ${P} Emeralds ${emeralds} | diamonds ${diamondsStart}`);
+
     // game flag: 4 untouched | 2 hint | 1 reward | 0 empty | 3 block (miss)
     const FLAG_TYPE = { 4: 'untouched', 2: 'hint', 1: 'reward', 0: 'empty', 3: 'block' };
 
@@ -662,6 +694,14 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     };
 
     const openCell = async ([r, c]) => {
+
+      // NEW: at least 3 emeralds must be left before every click
+      if (emeralds < MIN_EMERALDS_PER_CLICK) {
+        console.log(`⏹️ ${P} Only ${emeralds} emeralds. Stopping. The zone stays active, the next run continues.`);
+        stopForEmeralds = true;
+        return;
+      }
+
       const res = await runGraphQL({
         operationName: 'EventTeleportOpenGridBox',
         query: OPEN_GRID_BOX_MUTATION,
@@ -676,6 +716,20 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       if (!m || m.status !== 1) {
         throw new Error(`Open cell failed. Status=${m?.status}, message=${m?.message}`);
       }
+
+      // NEW: emeralds and diamonds come from the game's reply; no numbers = stop
+      const newEmeralds = Number(m.lady_stats?.emeralds);
+      const newCredits = Number(m.lady_stats?.credits);
+
+      if (!Number.isFinite(newEmeralds) || !Number.isFinite(newCredits)) {
+        throw new Error('The click reply has no emeralds / diamonds. Stopping.');
+      }
+
+      if (newCredits < diamondsStart) {
+        throw new Error(`DIAMONDS WENT DOWN (${diamondsStart} -> ${newCredits}) after a click. Stopping everything.`);
+      }
+
+      emeralds = newEmeralds;
 
       currentMap = m.zone_info.map;
       tries = Number(m.zone_info.open_square_info.emerald_tries_amount);
@@ -701,7 +755,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     const key = ([r, c]) => `${r},${c}`;
     const randomPick = arr => arr[Math.floor(Math.random() * arr.length)];
 
-    while (tries > 0) {
+    while (tries > 0 && !stopForEmeralds) {   // CHANGED: stops when emeralds run low
       const grid = mapToGrid(currentMap);
 
       const sets = { block: [], reward: [], empty: [], hint: [], untouched: [] };
@@ -846,10 +900,10 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
         await openCell(tk);
       }
 
-      console.log(`➡️ ${P} Remaining tries:`, tries);
+      console.log(`➡️ ${P} Remaining tries:`, tries, `| emeralds:`, emeralds);   // CHANGED: emeralds shown
     }
 
-    console.log(`🎉 ${P} All done — no tries left.`);
+    console.log(stopForEmeralds ? `🛑 ${P} Stopped: not enough emeralds.` : `🎉 ${P} All done — no tries left.`);   // CHANGED
   }
 
 
