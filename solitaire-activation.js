@@ -2,12 +2,17 @@
 // 🃏 SOLITAIRE EVENT (live + flashback): requests only, no clicking on the page
 // ================================================================
 //
-// 1) every live solitaire event in the header is played
-// 2) every active solitaire flashback in the header is played
+// 1) every live solitaire event in the header is played (whatever the sheet switch says)
+// 2) every active solitaire flashback in the header is played (whatever the sheet switch says)
 // 3) if there is no solitaire flashback and the flashback slot is empty:
-//    a) PRIORITY_EVENTS in order: first one that is free to activate and not finished is activated, then played
-//    b) else, if ACTIVATE_OTHERS: the FIRST free solitaire flashback of the game's list
-//    c) else nothing (another flashback type in the slot -> nothing)
+//    the rows of your "Solitaire" sheet tab (env SOLITAIRE_CONFIG) are checked in priority order:
+//    the first one that is free to activate and not finished (owned < total) is activated, then played.
+//    No rows (main switch B1 off or tab empty) = nothing new is activated.
+//    (another flashback type in the slot -> nothing)
+//
+// NEW: if every reward of the event is owned (owned >= total, or the game says the event is completed)
+//      NOTHING is clicked, live or flashback. The count is read twice if needed; if it still cannot be
+//      read, the event is skipped this run.
 //
 // Playing is COMPLETELY FREE. Never used: joker, card packs, paid open, paid new game, paid activation.
 // Diamonds and emeralds are checked after every request, the run stops if they drop.
@@ -15,33 +20,60 @@
 // and the game is not finished), play the best chain, repeat up to MAX_OPENS_PER_RUN.
 // Chain choice: tries every chain from the card we hold and keeps the best by:
 //   1) most items finished  2) most reward-column cards removed  3) most table cards removed  (ties: longer chain)
-// Free New Game (rule B): only when the timer is 0 AND (game finished OR pile empty), and RESET_ENABLED is true.
+// Free New Game: only when the timer is 0 AND (game finished OR pile empty). Confirmed working.
 // One line per event at the end: SOLITAIRE_JSON {...}
 // ================================================================
 
 module.exports = async function runSolitaireEvent(page) {
 
-  // ==============================================================
-  // 🔘 SETTINGS (edit these)
-  //    PRIORITY_EVENTS : solitaire event ids, best first. Used when the flashback slot is empty.
-  //    ACTIVATE_OTHERS : true  = when no priority event is left, activate the first free solitaire flashback
-  //                      false = activate nothing
-  //    RESET_ENABLED   : true = allow the FREE New Game
-  // ==============================================================
-  const PRIORITY_EVENTS = [
-    // 542,
-  ];
-  const ACTIVATE_OTHERS = false;
-  const RESET_ENABLED = true;
-
   const MAX_OPENS_PER_RUN = 3;      // safety: free opens per event per run
   const MAX_TAKES_PER_RUN = 80;     // safety: takes per event per run
+  const MAX_PRIORITY_ATTEMPTS = 5;  // NEW: if activations are refused, try at most this many rows
 
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
 
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   const safeText = obj => JSON.stringify(obj).replace(/\[/g, '(').replace(/\]/g, ')');
+
+
+  // ==============================================================
+  // 🧾 NEW: SOLITAIRE CONFIG (from your "Solitaire" sheet tab)
+  // ==============================================================
+  // SOLITAIRE_CONFIG = [{"id":542,"name":".."}, ...]  rows in priority order (an object {"events":[...]} also works).
+  // Empty / unreadable = no rows (nothing new is activated).
+
+  function parseSolitaireConfig(raw) {   // NEW
+
+    raw = String(raw || '').trim();
+
+    if (!raw) return [];
+
+    let parsed;
+
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      console.log(`❌ SOLITAIRE_CONFIG is not valid JSON: ${e.message}. No activation rows.`);
+      return [];
+    }
+
+    const arr = Array.isArray(parsed) ? parsed : (parsed && parsed.events);
+    const out = [];
+
+    (Array.isArray(arr) ? arr : []).forEach(e => {
+      const id = Number(e && e.id);
+      if (Number.isInteger(id) && id > 0 && !out.some(x => x.id === id)) out.push({ id, name: (e && e.name) || '' });
+    });
+
+    return out;
+
+  }
+
+  const rows = parseSolitaireConfig(process.env.SOLITAIRE_CONFIG);   // NEW
+
+  console.log(`🧾 Solitaire sheet: ${rows.length} activation row(s)${rows.length === 0 ? ' | main switch looks OFF (no new activations)' : ''}`);
 
 
   // ==============================================================
@@ -152,7 +184,6 @@ module.exports = async function runSolitaireEvent(page) {
     'zone_info{id game{' + GAME + '}} next_zone_info{id game{' + GAME + '}} ' + RESET_INFO + ' ' +
     'total_rewards_count{id total owned} ' + STATS + '}}}';
 
-  // ASSUMPTION: the free New Game uses this same request (only the paid one was captured)
   const RESET_QUERY =
     'mutation EventSolitaireResetZone($eventId: Int!, $zoneId: Int!){solitaire{ResetZoneMutation(eventId:$eventId,zoneId:$zoneId){' +
     'status message zone_info{game{' + GAME + '}} ' + RESET_INFO + ' ' + STATS + '}}}';
@@ -252,11 +283,49 @@ module.exports = async function runSolitaireEvent(page) {
 
 
   // ==============================================================
+  // 🔢 NEW: REWARD COUNT of ANY solitaire event (also one that is not active). Two tries, then null.
+  // ==============================================================
+  const OWNED_QUERY =
+    'query Solitaire($eventId: Int!){solitaire{EventInfo(eventId:$eventId){id is_event_completed total_rewards_count{id total owned}}}}';
+
+  async function readOwnedTotalWithRetry(eventId) {   // NEW
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await runGraphQL({ operationName: 'Solitaire', query: OWNED_QUERY, variables: { eventId: Number(eventId) } });
+        const ei = res && res.data && res.data.solitaire && res.data.solitaire.EventInfo;
+        const trc = ei && ei.total_rewards_count;
+        const owned = Number(trc && trc.owned);
+        const total = Number(trc && trc.total);
+        if (!res.errors && Number.isFinite(owned) && Number.isFinite(total)) return { owned, total, completed: ei.is_event_completed === true };
+        console.log(`⚠️ Reward count read for event ${eventId} failed (try ${attempt} of 2): ${res && res.errors ? safeText(res.errors).slice(0, 200) : 'count missing in the reply'}`);
+      } catch (e) {
+        console.log(`⚠️ Reward count read for event ${eventId} failed (try ${attempt} of 2): ${e.message}`);
+      }
+      if (attempt < 2) await sleep(1500);
+    }
+    return null;
+  }
+
+
+  // ==============================================================
   // 🎮 PLAY ONE EVENT
   // ==============================================================
   async function playEvent(eventId, title) {
 
     await page.goto(`${BASE}/events/solitaire.php?event_id=${eventId}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    // NEW: the reward count must be readable. Everything owned = nothing is clicked. Unreadable after 2 tries = skip.
+    const rc = await readOwnedTotalWithRetry(eventId);
+
+    if (!rc) {
+      console.log('🚫 Reward count could not be read after 2 tries. Skipping this event this run (nothing is clicked).');
+      return;
+    }
+
+    if (rc.completed || (rc.total > 0 && rc.owned >= rc.total)) {
+      console.log(`⭐ Event complete (${rc.owned}/${rc.total} rewards owned). Nothing is clicked.`);
+      return;
+    }
 
     const res = await runGraphQL({ operationName: 'Solitaire', query: READ_QUERY, variables: { eventId } });
     const data = gqlCheck(res, 'Solitaire event read');
@@ -307,6 +376,10 @@ module.exports = async function runSolitaireEvent(page) {
           if (n > 0) { rec.items += n; console.log(`   🏆 ${n} item(s) collected (column ${colId}).`); }
         }
         if (m.reset_deck_info) resetLeft = m.reset_deck_info.free_game_timeleft;
+        if (m.is_event_completed === true) {   // NEW: the last reward is in, stop at once
+          console.log('🎉 Every reward of the event is collected. Stopping.');
+          return 'complete';
+        }
         if (m.is_zone_completed && m.next_zone_info) {
           zoneId = m.next_zone_info.id; game = m.next_zone_info.game; rec.zone = zoneId;
           console.log(`🎉 Zone completed. Now in zone ${zoneId}.`);
@@ -319,11 +392,11 @@ module.exports = async function runSolitaireEvent(page) {
     }
 
     // 1) any chain that already exists
-    await playChain();
+    if (await playChain() === 'complete') return;   // CHANGED: stops when the event is complete
 
     // 2) free open, then chain
     for (let n = 0; n < MAX_OPENS_PER_RUN; n++) {
-      // CHANGED: all items of this deal are collected, nothing more to win. Do not open.
+      // all items of this deal are collected, nothing more to win. Do not open.
       if (game.is_game_finished === true) {
         console.log('   Game finished (all items of this deal collected). Not opening. Waiting for New Game.');
         break;
@@ -339,45 +412,48 @@ module.exports = async function runSolitaireEvent(page) {
       checkStats(m.lady_stats);
       game = m.game; rec.opens++;
       console.log(`🃏 Opened a free card: ${game.last_card_down.join(' ')} | pile ${game.closed_cards_left}`);
-      await playChain();
+      if (await playChain() === 'complete') return;   // CHANGED
     }
 
-    // 3) free New Game, rule B: timer 0 AND (game finished OR pile empty)
+    // 3) free New Game: timer 0 AND (game finished OR pile empty)   // CHANGED: always allowed (confirmed working)
     const ruleB = game.is_game_finished === true || game.closed_cards_left === 0;
     if (ruleB && resetLeft === 0) {
-      if (!RESET_ENABLED) {
-        console.log('⏭️ Free New Game is ready and rule B says reset. Not sent (RESET_ENABLED is false).');
-      } else {
-        const r = await runGraphQL({ operationName: 'EventSolitaireResetZone', query: RESET_QUERY, variables: { eventId, zoneId } });
-        const m = r && r.data && r.data.solitaire && r.data.solitaire.ResetZoneMutation;
-        if (r && r.errors) throw new Error('STOP: reset errors ' + safeText(r.errors).slice(0, 200));
-        if (!m || m.status !== 1) throw new Error('STOP: reset failed ' + safeText(m).slice(0, 200));
-        checkStats(m.lady_stats);   // stops the run if the "free" reset cost anything
-        game = m.zone_info.game;
-        resetLeft = m.reset_deck_info ? m.reset_deck_info.free_game_timeleft : resetLeft;
-        rec.resets++;
-        console.log('🔄 Free New Game used.');
-        if (freeOpen(game)) {
-          const r2 = await runGraphQL({ operationName: 'EventSolitaireOpenCard', query: OPEN_QUERY, variables: { eventId, isJoker: false } });
-          const m2 = r2 && r2.data && r2.data.solitaire && r2.data.solitaire.OpenCardMutation;
-          if (m2 && m2.status === 1) {
-            checkStats(m2.lady_stats);
-            game = m2.game; rec.opens++;
-            console.log(`🃏 Opened a free card: ${game.last_card_down.join(' ')} | pile ${game.closed_cards_left}`);
-            await playChain();
-          }
+      const r = await runGraphQL({ operationName: 'EventSolitaireResetZone', query: RESET_QUERY, variables: { eventId, zoneId } });
+      const m = r && r.data && r.data.solitaire && r.data.solitaire.ResetZoneMutation;
+      if (r && r.errors) throw new Error('STOP: reset errors ' + safeText(r.errors).slice(0, 200));
+      if (!m || m.status !== 1) throw new Error('STOP: reset failed ' + safeText(m).slice(0, 200));
+      checkStats(m.lady_stats);   // stops the run if the "free" reset cost anything
+      game = m.zone_info.game;
+      resetLeft = m.reset_deck_info ? m.reset_deck_info.free_game_timeleft : resetLeft;
+      rec.resets++;
+      console.log('🔄 Free New Game used.');
+      if (freeOpen(game)) {
+        const r2 = await runGraphQL({ operationName: 'EventSolitaireOpenCard', query: OPEN_QUERY, variables: { eventId, isJoker: false } });
+        const m2 = r2 && r2.data && r2.data.solitaire && r2.data.solitaire.OpenCardMutation;
+        if (m2 && m2.status === 1) {
+          checkStats(m2.lady_stats);
+          game = m2.game; rec.opens++;
+          console.log(`🃏 Opened a free card: ${game.last_card_down.join(' ')} | pile ${game.closed_cards_left}`);
+          await playChain();
         }
       }
     } else if (ruleB) {
-      console.log(`⏳ Rule B says reset, the free New Game is ready in ${resetLeft}s.`);
+      console.log(`⏳ The game is finished or the pile is empty, the free New Game is ready in ${resetLeft}s.`);
     }
   }
 
 
   // ==============================================================
-  // 🔓 ACTIVATE A SOLITAIRE FLASHBACK (slot must be empty)  (same logic as blocks)
+  // 🔓 ACTIVATE A SOLITAIRE FLASHBACK (slot must be empty)   // CHANGED (rows from the sheet)
+  //   The rows of your "Solitaire" tab, in priority order: free to activate AND owned < total -> activate it.
+  //   No rows = nothing is activated.
   // ==============================================================
   async function tryActivate() {
+
+    if (rows.length === 0) {
+      console.log('⏸️ No rows from the sheet (main switch B1 is OFF or the tab is empty). No new solitaire flashback is activated. The slot stays free.');
+      return null;
+    }
 
     const allEvents = await page.evaluate(async (base) => {
       const out = [];
@@ -415,27 +491,40 @@ module.exports = async function runSolitaireEvent(page) {
       (e.rewards_count && Number(e.rewards_count.total) > 0 && Number(e.rewards_count.owned) >= Number(e.rewards_count.total));
 
     let ev = null;
+    let tried = 0;
 
-    // ---- 1) the priority list, in order
-    for (const pid of PRIORITY_EVENTS) {
-      const e = allEvents.find(x => Number(x.id) === Number(pid));
-      if (!e) { console.log(`⏭️ Priority event ${pid}: not in the game's solitaire list. Skipping.`); continue; }
-      if (!freeToActivate(e)) { console.log(`⏭️ Priority event "${e.title}" (${pid}): not free to activate right now. Skipping.`); continue; }
-      if (finished(e)) { console.log(`⏭️ Priority event "${e.title}" (${pid}): all rewards owned. Counts as done.`); continue; }
-      console.log(`⭐ Priority event "${e.title}" (${pid}): ${e.rewards_count ? e.rewards_count.owned + '/' + e.rewards_count.total : '?'} rewards owned. Activating it.`);
+    for (const row of rows) {
+
+      if (tried >= MAX_PRIORITY_ATTEMPTS) break;
+
+      const e = allEvents.find(x => Number(x.id) === Number(row.id));
+
+      if (!e) { console.log(`⏭️ Row event ${row.id}: not in the game's solitaire list. Skipping.`); continue; }
+      if (!freeToActivate(e)) { console.log(`⏭️ Row event "${e.title}" (${row.id}): not free to activate right now. Skipping.`); continue; }
+      if (finished(e)) { console.log(`⏭️ Row event "${e.title}" (${row.id}): all rewards owned. Skipping.`); continue; }
+
+      // NEW: a second, direct read of the count before activating (unreadable = activate nothing)
+      const rc = await readOwnedTotalWithRetry(row.id);
+
+      if (!rc) {
+        console.log(`⚠️ Could not read the reward count of "${e.title}" (${row.id}) after 2 tries. Activating nothing this run.`);
+        return null;
+      }
+
+      if (rc.completed || (rc.total > 0 && rc.owned >= rc.total)) {
+        console.log(`⏭️ Row event "${e.title}" (${row.id}): all rewards owned (${rc.owned}/${rc.total}). Skipping.`);
+        continue;
+      }
+
+      tried++;
+      console.log(`⭐ Row event "${e.title}" (${row.id}): ${rc.owned}/${rc.total} rewards owned. Activating it.`);
       ev = e;
       break;
     }
 
-    // ---- 2) nothing from the priority list
     if (!ev) {
-      if (!ACTIVATE_OTHERS) {
-        console.log('⏸️ No priority event left to activate, and ACTIVATE_OTHERS is false. Nothing is activated.');
-        return null;
-      }
-      ev = allEvents.find(e => freeToActivate(e) && !finished(e));
-      if (!ev) { console.log('⏭️ No solitaire flashback is free to activate right now.'); return null; }
-      console.log(`➡️ No priority event left. Taking the first free solitaire flashback of the list: "${ev.title}" (${ev.id}).`);
+      console.log('⏭️ None of your rows can be activated right now.');
+      return null;
     }
 
     const before = await getStats();
@@ -493,10 +582,10 @@ module.exports = async function runSolitaireEvent(page) {
       await playEvent(b.id, b.title);
     }
 
-    if (fbEvents.length === 0 && PRIORITY_EVENTS.length === 0 && !ACTIVATE_OTHERS) {
+    if (fbEvents.length === 0 && rows.length === 0) {   // CHANGED: nothing could ever be activated
 
       console.log(DIVIDER);
-      console.log('⏸️ Solitaire flashback activation is switched OFF (no priority events, ACTIVATE_OTHERS is false). Nothing is activated.');
+      console.log('⏸️ Solitaire flashback activation is switched OFF (no rows from the sheet). Nothing is activated.');
 
     } else if (fbEvents.length === 0) {
 
@@ -508,7 +597,7 @@ module.exports = async function runSolitaireEvent(page) {
       } else if (!h.emptyEventSlot) {
         console.log('⏭️ No empty flashback event slot is showing. Nothing is activated.');
       } else {
-        console.log('🔎 The flashback slot is empty. Looking for a solitaire flashback to activate...');
+        console.log('🔎 The flashback slot is empty. Looking for a solitaire flashback of your rows to activate...');
         const act = await tryActivate();
         if (act) {
           console.log(DIVIDER);
