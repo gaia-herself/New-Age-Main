@@ -28,6 +28,7 @@ const runOneTask = require('./one-task.js'); // NEW
 const runEventProgress = require('./event-progress.js');
 const runLG = require('./LG.js');
 const runSolitaire = require('./solitaire-activation.js');
+const runFMagEvent = require('./fmag-event.js');   // NEW
 
 
 
@@ -118,6 +119,7 @@ const scripts = [
   { name: 'Memory Flashback', fn: runMemoryActivation, alwaysRun: false },
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
   { name: 'Solitaire', fn: runSolitaire, alwaysRun: true },
+  { name: 'FMag Event', fn: runFMagEvent, alwaysRun: true },   // NEW
   { name: 'Small Tasks', fn: runSmallTasks, alwaysRun: true },
 
   
