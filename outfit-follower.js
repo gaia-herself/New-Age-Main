@@ -3,6 +3,8 @@
 // EVENING (EVENING_FROM_HOUR to midnight): follower accounts (never main) copy main's look from the board,
 // only if the record is for today, says "dress up", and the account can complete the look.
 // SHORTCUT: if the account already wears exactly main's pieces, colours and makeup, nothing else is done.
+// CHANGED: pieces are saved in main's own order (no sorting by layer), because the order changes the picture.
+// The shortcut also checks the order and the layer numbers.
 // Per piece, in this order:
 //   1) the account owns the exact colour -> use it
 //   2) "Any colour" is ticked on the board -> wear the owned colour of that item that is closest to main's colour
@@ -237,7 +239,7 @@ async function readLook(page) {
   if (!clothes) throw new Error('worn items could not be read');
   const app = parseAfter(p8, clothes.end, '{', '}');
   return {
-    worn: clothes.value.map(x => ({ itemId: Number(x.id), colour: Number(x.additional && x.additional.color) })),
+    worn: clothes.value.map(x => ({ itemId: Number(x.id), colour: Number(x.additional && x.additional.color), layer: Number(x.additional && x.additional.offset) })),   // CHANGED: layer added
     appearance: app ? app.value : null
   };
 }
@@ -262,6 +264,8 @@ const entryKey = (d) => `${Number(d.type)}:${Number(d.num)}:${Number(d.color)}:$
 const keysOf = (entries) => entries.map(entryKey).sort().join(',');
 // list of worn pieces as one comparable string
 const piecesKey = (list) => list.map(w => `${w.itemId}:${w.colour}`).sort().join(',');
+// NEW: same, but keeps the order and includes the layer numbers
+const orderKey = (list) => list.map(w => `${w.itemId}:${w.colour}:${Number(w.layer)}`).join(',');
 
 // every item of one salon category (the category id is the item type), following the pages
 async function salonItems(page, type) {
@@ -330,7 +334,7 @@ async function dressFromBoard(page, clock) {
   if (rec.gameDate !== clock.date) { log(`ℹ️ The record is for ${rec.gameDate}, today is ${clock.date}. Too old, staying in the default outfit.`); return null; }
   if (!rec.dressUp) { log(`ℹ️ The record says no dress up (${rec.reason}). Staying in the default outfit.`); return null; }
 
-  const look = (rec.look || []).slice().sort((a, b) => b.layer - a.layer);
+  const look = (rec.look || []).slice();   // CHANGED: main's own order, no sorting by layer
   if (look.length === 0) { log('ℹ️ The record has no worn items. Staying in the default outfit.'); return null; }
 
   const wanted = Array.isArray(rec.appearance) ? rec.appearance.map(d => {
@@ -345,7 +349,7 @@ async function dressFromBoard(page, clock) {
   catch (e) { log(`ℹ️ Quick check of the current look failed (${e.message}). Doing the full check.`); }
 
   if (mine && mine.appearance) {
-    const sameClothes = piecesKey(mine.worn) === piecesKey(look);
+    const sameClothes = orderKey(mine.worn) === orderKey(look);   // CHANGED: order and layers must match too
     const sameMakeup = wanted.length === 0 || keysOf(wanted) === keysOf(appearanceEntries(mine.appearance));
     if (sameClothes && sameMakeup) {
       const note = wanted.length === 0 ? 'makeup kept (none published)' : 'makeup already main\'s';
