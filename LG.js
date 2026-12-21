@@ -35,7 +35,7 @@ module.exports = async function runLG(page) {
   const COMMENT_RETRY_MS = 60000;    // After a comment rate-limit refusal, comments pause this long.
 
   // ---------- 3) FOLLOW RULES ----------
-  const MIN_FOLLOW_LEVEL = 0;  // Never follow ladies below this level. 0 = rule off.
+  const MIN_FOLLOW_LEVEL = 50;  // CHANGED: was 0. Never follow ladies below this level. 0 = rule off.
 
   // ---------- 4) UNFOLLOW RULES (only when UNFOLLOW = true) ----------
   const UNFOLLOW_SERVERS = [];     // e.g. ['pl','bg']. Empty = all servers.
