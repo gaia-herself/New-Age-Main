@@ -8,7 +8,7 @@ module.exports = async function runEventProgress(page) {
   const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
   const WINDOW_HOURS = 1;          // server hour 0 only
   const CONCURRENCY = 4;
-  const TYPES = ['teleport', 'blocks', 'memory', 'map', 'slot', 'solitaire', 'fashion_magazine'];   // CHANGED: fashion_magazine added
+  const TYPES = ['teleport', 'blocks', 'memory', 'map', 'slot', 'solitaire', 'fashion_magazine', 'dice'];
   const t0 = Date.now();
 
   // ---- window check: server hour from the page clock (var currentTime, CET)
@@ -51,7 +51,8 @@ module.exports = async function runEventProgress(page) {
       map:       ['MapsEventData', 'query MapsEventData($eventId: Int!){maps(eventId:$eventId){ZonesInfo{id total_rewards_count{total owned}}}}'],
       slot:      ['SlotEventData', 'query SlotEventData($eventId: Int!){slot(eventId:$eventId){EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
       solitaire: ['Solitaire', 'query Solitaire($eventId: Int!){solitaire{EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
-      fashion_magazine: ['FashionMagazine', 'query FashionMagazine($eventId: Int!){fashionmagazine{EventInfo(eventId:$eventId){zones_info{id total_rewards_count{total owned}}}}}'],   // NEW
+      fashion_magazine: ['FashionMagazine', 'query FashionMagazine($eventId: Int!){fashionmagazine{EventInfo(eventId:$eventId){zones_info{id total_rewards_count{total owned}}}}}'],
+      dice:      ['DiceEventData', 'query DiceEventData($eventId: Int!){dice{EventInfo(eventId:$eventId){id zones_info{id total_rewards_count{total owned}}}}}'],
       memory:    ['MemoryEventData', 'query MemoryEventData($eventId: Int!){memory(eventId:$eventId){EventInfo{id total_rewards_count{total owned} zone_info{id rewards{regular{id owned_amount} collectible{id owned_amount}}}}}}']
     };
 
@@ -65,7 +66,8 @@ module.exports = async function runEventProgress(page) {
       if (type === 'map') return pairs(d.maps.ZonesInfo);
       if (type === 'slot') return pairs(d.slot.EventInfo.zones_info);
       if (type === 'solitaire') return pairs(d.solitaire.EventInfo.zones_info);
-      if (type === 'fashion_magazine') return pairs(d.fashionmagazine.EventInfo.zones_info);   // NEW
+      if (type === 'fashion_magazine') return pairs(d.fashionmagazine.EventInfo.zones_info);
+      if (type === 'dice') return pairs(d.dice.EventInfo.zones_info);
       // memory: games + ribbons added together
       const info = d.memory.EventInfo;
       const rw = (info.zone_info && info.zone_info.rewards) || {};
