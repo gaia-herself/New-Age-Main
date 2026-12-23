@@ -27,6 +27,7 @@ const runEventProgress = require('./event-progress.js');
 const runLG = require('./LG.js');
 const runSolitaire = require('./solitaire-activation.js');
 const runFMagEvent = require('./fmag-event.js');   // NEW
+const runDiceEvent = require('./dice-event.js');   // NEW
 
 
 
@@ -116,6 +117,7 @@ const scripts = [
   { name: 'Blocks Event', fn: runBlocksEvent, alwaysRun: true },
   { name: 'Solitaire', fn: runSolitaire, alwaysRun: true },
   { name: 'FMag Event', fn: runFMagEvent, alwaysRun: true },   // NEW
+  { name: 'Dice Event', fn: runDiceEvent, alwaysRun: true },   // NEW
   { name: 'Small Tasks', fn: runSmallTasks, alwaysRun: true },
 
   
