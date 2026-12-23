@@ -126,7 +126,7 @@ async function readFlashbacks(page, html) {
 }
 
 // Reads the zones (or boxes) of ONE event with one read-only request (60 s limit, no retry).
-// kind = 'teleport' | 'maps' | 'slots' | 'solitaire' | 'fmag'. Returns a list of { owned, total, done } in the game's order.
+// kind = 'teleport' | 'maps' | 'slots' | 'solitaire' | 'fmag' | 'dice'. Returns a list of { owned, total, done } in the game's order.
 async function readZoneProgress(page, kind, eventId) {
   if (!page.url().startsWith(BASE)) {
     await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -149,9 +149,13 @@ async function readZoneProgress(page, kind, eventId) {
       op: 'Solitaire',
       q: 'query Solitaire($eventId: Int!){solitaire{EventInfo(eventId:$eventId){id zones_info{id name is_completed total_rewards_count{total owned}}}}}'
     },
-    fmag: {   // NEW: Fashion Magazine (only the zones part, the same small read that worked in the console)
+    fmag: {   // Fashion Magazine (only the zones part, the same small read that worked in the console)
       op: 'FashionMagazine',
       q: 'query FashionMagazine($eventId: Int!){fashionmagazine{EventInfo(eventId:$eventId){zones_info{id name is_completed total_rewards_count{total owned}}}}}'
+    },
+    dice: {
+      op: 'DiceEventData',
+      q: 'query DiceEventData($eventId: Int!){dice{EventInfo(eventId:$eventId){id zones_info{id name is_completed total_rewards_count{total owned}}}}}'
     }
   };
   const def = QUERIES[kind];
@@ -189,7 +193,8 @@ async function readZoneProgress(page, kind, eventId) {
   const zones = kind === 'teleport'  ? d?.teleport?.EventInfo?.zones_info
               : kind === 'maps'      ? d?.maps?.ZonesInfo
               : kind === 'solitaire' ? d?.solitaire?.EventInfo?.zones_info
-              : kind === 'fmag'      ? d?.fashionmagazine?.EventInfo?.zones_info   // NEW
+              : kind === 'fmag'      ? d?.fashionmagazine?.EventInfo?.zones_info
+              : kind === 'dice'      ? d?.dice?.EventInfo?.zones_info
               :                        d?.slot?.EventInfo?.zones_info;
   if (!Array.isArray(zones) || zones.length === 0) throw new Error('no zones in the reply');
 
@@ -213,7 +218,7 @@ function simpleProgressCell(label, b) {
     : `${b.time} | ${b.progress}`;
 }
 
-// Shared by teleport, maps, slots, solitaire and FMag: time left | zone-owned/total for zones with progress, ⭐ for finished zones.
+// Shared by teleport, maps, slots, solitaire, FMag and dice: time left | zone-owned/total for zones with progress, ⭐ for finished zones.
 // Zone/box number = position in the game's list. Zones with zero progress are left out.
 // All done: one ⭐ per zone. No progress anywhere: "no progress yet". Read failed: ❌ + log warning.
 async function zoneProgressCell(label, kind, b) {
@@ -243,7 +248,8 @@ const EVENT_FORMATS = {
   map:       async (b) => zoneProgressCell('Maps', 'maps', b),               // the banner class is event-type-map
   slot:      async (b) => zoneProgressCell('Slots', 'slots', b),             // the banner class is event-type-slot
   solitaire: async (b) => zoneProgressCell('Solitaire', 'solitaire', b),     // the banner class is event-type-solitaire
-  fashion_magazine: async (b) => zoneProgressCell('FMag', 'fmag', b)         // NEW (the banner class is event-type-fashion_magazine)
+  fashion_magazine: async (b) => zoneProgressCell('FMag', 'fmag', b),        // the banner class is event-type-fashion_magazine
+  dice:      async (b) => zoneProgressCell('Dice', 'dice', b)                // the banner class is event-type-dice
 };
 
 // EVERY banner of the header (live and flashback, events and collections).
