@@ -8,6 +8,7 @@
 //   Brackets in lower zones = those first. Favourites one at a time in your order, the rest random.
 // Live: played only with a goal. Active flashback: played only with a goal, deactivated when the goal is done.
 // One new free game per event per run. Never uses diamonds.
+// A new game is started only with enough emeralds for all its spins above the floor (GAME_COST).
 // A roll is made only if ALL remaining spins of the game (price read from the game) fit above the floor.
 // One line per event at the end: DICE_JSON {...}
 // ================================================================
@@ -15,6 +16,7 @@
 module.exports = async function runDiceEvent(page) {
 
   const EMERALD_FLOOR = 100;
+  const GAME_COST = 6;   // emeralds for one full game (3 spins x 2). The game shows the price only after starting.
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const GRAPHQL_URL = `${BASE}/api/graphql/index.php`;
   const DIVIDER = '────────────────────────────────────────────────────────────────────────────────';
@@ -409,7 +411,10 @@ module.exports = async function runDiceEvent(page) {
         if (!freeReady) { console.log(`⏳ Free game in ${Math.ceil(Number(si.free_game_timeleft) / 60)} min.`); break; }
         if (rec.games >= 1) break;
         if (plan.zone.is_locked) { console.log('⏳ The next zone is still locked.'); break; }
-        if (bal.emeralds <= EMERALD_FLOOR) { console.log(`⏹️ Emerald floor ${EMERALD_FLOOR}: not starting a game (have ${bal.emeralds}).`); break; }
+        if (bal.emeralds - GAME_COST < EMERALD_FLOOR) {
+          console.log(`⏹️ Not starting a game: need ${EMERALD_FLOOR + GAME_COST} emeralds, have ${bal.emeralds}.`);
+          break;
+        }
 
         // random pick, not the item just played if there is another one
         let pool = plan.candidates.filter(x => Number(x.id) !== active);
