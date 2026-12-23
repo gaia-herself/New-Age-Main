@@ -3,7 +3,7 @@
 // ================================================================
 // DICE_CONFIG = [{"id":535,"name":"Time","priority":1,"goal":"3(29650),4(29652)+"}]
 //   sent by the trigger GAS only when the main switch is ON. Empty = nothing is played.
-//   priority 0 = live only (never activated), 1, 2, 3.. = activation order.
+//   priority = activation order (0 comes first). Blank priority rows are not sent.
 // GOAL: "4" finish zones 1-4 | "4(id,id)" finish 1-3, get these, stop | "4(id)+" these first, then finish zone 4.
 //   Brackets in lower zones = those first. Favourites one at a time in your order, the rest random.
 // Live: played only with a goal. Active flashback: played only with a goal, deactivated when the goal is done.
@@ -493,7 +493,7 @@ module.exports = async function runDiceEvent(page) {
       offset = s.offset;
     }
 
-    for (const row of rows.filter(r => r.priority > 0).sort((a, b) => a.priority - b.priority)) {
+    for (const row of rows.slice().sort((a, b) => a.priority - b.priority)) {
       const e = list.find(x => Number(x.id) === row.id);
       if (!e || e.is_flashback !== true || e.can_be_activated !== true || !isFree(e.activation_price)) continue;
 
