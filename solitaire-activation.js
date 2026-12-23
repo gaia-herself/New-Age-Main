@@ -20,6 +20,7 @@
 // and the game is not finished), play the best chain, repeat up to MAX_OPENS_PER_RUN.
 // Chain choice: tries every chain from the card we hold and keeps the best by:
 //   1) most items finished  2) most reward-column cards removed  3) most table cards removed  (ties: longer chain)
+// A finished deal is never played on (no takes), even if cards are left on the table.
 // Free New Game: only when the timer is 0 AND (game finished OR pile empty). Confirmed working.
 // One line per event at the end: SOLITAIRE_JSON {...}
 // ================================================================
@@ -355,6 +356,7 @@ module.exports = async function runSolitaireEvent(page) {
     };
 
     async function playChain() {
+      if (game.is_game_finished === true) return;   // finished deal: never take, go on to New Game
       const hold = game.last_card_down;
       if (!hold || !hold.length) return;
       const p = planChain(game, hold);
@@ -388,6 +390,7 @@ module.exports = async function runSolitaireEvent(page) {
         game = m.zone_info.game;
         const lc = game.last_card_down;
         if (!lc || lc[0] !== expect[0] || lc[1] !== expect[1]) throw new Error('STOP: the card I hold is not the card I took.');
+        if (game.is_game_finished === true) return;   // this take finished the deal: stop the chain
       }
     }
 
