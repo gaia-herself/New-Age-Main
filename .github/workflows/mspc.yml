@@ -38,11 +38,16 @@ on:
         required: false
         default: ''
         type: string
-      solitaire_config:                              # NEW
-        description: 'Solitaire activation list (JSON, sent by the trigger GAS). Leave empty for no new activations.'   # NEW
-        required: false                              # NEW
-        default: ''                                  # NEW
-        type: string                                 # NEW
+      solitaire_config:
+        description: 'Solitaire activation list (JSON, sent by the trigger GAS). Leave empty for no new activations.'
+        required: false
+        default: ''
+        type: string
+      dice_config:
+        description: 'Dice goals and activation list (JSON, sent by the trigger GAS). Leave empty to switch dice off.'
+        required: false
+        default: ''
+        type: string
       quick_check:
         description: 'Quick outfit check: only Outfit Buyer + Follower, then send the doll picture. true / false'
         required: false
@@ -108,7 +113,8 @@ jobs:
           TELEPORT_CONFIG: ${{ github.event.inputs.teleport_config || '' }}
           MEMORY_CONFIG: ${{ github.event.inputs.memory_config || '' }}
           BLOCKS_CONFIG: ${{ github.event.inputs.blocks_config || '' }}
-          SOLITAIRE_CONFIG: ${{ github.event.inputs.solitaire_config || '' }}   # NEW
+          SOLITAIRE_CONFIG: ${{ github.event.inputs.solitaire_config || '' }}
+          DICE_CONFIG: ${{ github.event.inputs.dice_config || '' }}
           QUICK_CHECK: ${{ github.event.inputs.quick_check || 'false' }}
           BOARD_PUBLISH: 1
           MAIN_LADY_ID: 8884227                                                 # 1-International is the main
@@ -123,6 +129,7 @@ jobs:
             cookie-error.png
             maps-error.png
             slots-error.png
+            dice-error.png
             burn-error.png
             bp-fallback-error.png
             bp-error-*.png
