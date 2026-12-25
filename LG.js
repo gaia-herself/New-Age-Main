@@ -9,6 +9,7 @@
 // The log is a short summary only (likes, follows, unfollows, following now, followers).
 // CHANGED: an "Already Liked" reply no longer stops the run, and a post is never liked twice in one run.
 // CHANGED: the run stops by itself after MAX_RUN_SECONDS (default 180 = 3 minutes).
+// CHANGED: only International ladies below level 50 are followed (section 3).
 // ================================================================
 
 module.exports = async function runLG(page) {
@@ -35,7 +36,9 @@ module.exports = async function runLG(page) {
   const COMMENT_RETRY_MS = 60000;    // After a comment rate-limit refusal, comments pause this long.
 
   // ---------- 3) FOLLOW RULES ----------
-  const MIN_FOLLOW_LEVEL = 50;  // CHANGED: was 0. Never follow ladies below this level. 0 = rule off.
+  const MIN_FOLLOW_LEVEL = 0;      // CHANGED: was 50. Never follow ladies below this level. 0 = rule off.
+  const FOLLOW_BELOW_LEVEL = 50;   // NEW: only follow ladies BELOW this level (50 = up to level 49). 0 = rule off.
+  const FOLLOW_SERVERS = ['int'];  // NEW: only follow ladies from these servers. Empty = all servers.
 
   // ---------- 4) UNFOLLOW RULES (only when UNFOLLOW = true) ----------
   const UNFOLLOW_SERVERS = [];     // e.g. ['pl','bg']. Empty = all servers.
@@ -87,6 +90,7 @@ module.exports = async function runLG(page) {
     profileLiked: 0, commentRefused: 0, alreadyLiked: 0 };
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
+  const followServerSet = new Set(FOLLOW_SERVERS.map(s => String(s).toLowerCase()));   // NEW
   const unfollowServerSet = new Set(UNFOLLOW_SERVERS.map(s => String(s).toLowerCase()));
   const likedIds = new Set();   // CHANGED: post ids already liked (before or during this run), never liked twice
   let commentBlockedUntil = 0;
@@ -102,6 +106,15 @@ module.exports = async function runLG(page) {
   const timeUp = () => {
     if (MAX_RUN_SECONDS > 0 && Date.now() - t0 >= MAX_RUN_SECONDS * 1000) { timedOut = true; return true; }
     return false;
+  };
+
+  // NEW: may this lady be followed? (level and server rules from section 3)
+  const canFollow = u => {
+    const lvl = Number(u.lady_level);
+    if (!(lvl >= MIN_FOLLOW_LEVEL)) return false;
+    if (FOLLOW_BELOW_LEVEL > 0 && !(lvl < FOLLOW_BELOW_LEVEL)) return false;
+    if (followServerSet.size > 0 && !followServerSet.has(String(u.game_id || '').toLowerCase())) return false;
+    return true;
   };
 
   try {
@@ -337,7 +350,7 @@ module.exports = async function runLG(page) {
 
           // follow (random clean-up when the cap is reached), then visit her profile
           if (FOLLOW && !mine && !u.isFollowedByMe && !followedNow.has(u.id) && stats.followed < MAX_FOLLOWS) {
-            if (Number(u.lady_level) >= MIN_FOLLOW_LEVEL) {
+            if (canFollow(u)) {   // CHANGED: level and server rules
               if (followingCount >= FOLLOW_CAP && UNFOLLOW_RANDOM_AT_CAP > 0) {
                 followingCount = await randomPurge();
                 followingNow = followingCount;
