@@ -2,9 +2,9 @@
 // 📸 LG.js : Ladygram LIKES ONLY, International account only
 // ================================================================
 // 1) takes posts from the discovery feed and likes each one not liked yet
-// 2) opens that lady's profile and likes 5 more posts not liked yet (goes back to older pages if needed)
-// 3) the same lady seen again gets 5 more
-// Stops at 200 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
+// 2) CHANGED: only when that like is NEW, opens her profile and likes 5 more posts not liked yet
+// 3) the same lady with another newly liked feed post gets 5 more
+// CHANGED: stops at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
 // No comments, no follows, no unfollows.
 // ================================================================
 
@@ -12,8 +12,8 @@ module.exports = async function runLG(page) {
 
   // ---------- SETTINGS (edit only here) ----------
   const MAX_RUN_SECONDS = 180;       // stop the whole run after this many seconds. 0 = no time limit.
-  const MAX_POSTS = 200;             // feed posts to look at per run
-  const PROFILE_LIKES_PER_VISIT = 5; // NEW: new likes on her profile each time she appears. 0 = off.
+  const MAX_POSTS = 500;             // CHANGED: was 200. Feed posts to look at per run.
+  const PROFILE_LIKES_PER_VISIT = 5; // new likes on her profile each visit. 0 = off.
   const FEED_BATCH = 5;              // posts per feed request
   const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
 
@@ -38,10 +38,10 @@ module.exports = async function runLG(page) {
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
   const likedIds = new Set();    // never like the same post twice (a second like removes it)
-  const visited = new Set();     // NEW: ladies whose profile was opened
-  const doneLadies = new Set();  // NEW: nothing left to like on her profile
-  const resumePage = new Map();  // NEW: where to carry on if she appears again
-  let profileFails = 0;          // NEW: profile read errors in a row
+  const visited = new Set();     // ladies whose profile was opened
+  const doneLadies = new Set();  // nothing left to like on her profile
+  const resumePage = new Map();  // where to carry on if she appears again
+  let profileFails = 0;          // profile read errors in a row
   let followingNow = null;
   let followersNow = null;
   let stoppedBy = '';
@@ -126,7 +126,7 @@ module.exports = async function runLG(page) {
       }
     }
 
-    // NEW: like up to 5 posts on her profile that are not liked yet, going back page by page
+    // like up to 5 posts on her profile that are not liked yet, going back page by page
     async function likeProfile(u) {
       const lady = String(u.id);
       if (PROFILE_LIKES_PER_VISIT <= 0 || profileFails >= 3 || doneLadies.has(lady)) return;
@@ -192,8 +192,11 @@ module.exports = async function runLG(page) {
         if (Number(u.id) === myId || u.isBlocked) continue;
         if (skipSet.has(Number(u.id)) || skipLadySet.has(`${u.game_id}:${u.lady_id}`)) continue;
 
-        if (c.myReactions.length === 0 && await likeOnce(c.id)) stats.liked++;
-        await likeProfile(u);
+        // CHANGED: her profile is visited only after a NEW like on the feed post
+        if (c.myReactions.length === 0 && await likeOnce(c.id)) {
+          stats.liked++;
+          await likeProfile(u);
+        }
       }
 
       emptyBatches = fresh === 0 ? emptyBatches + 1 : 0;
@@ -207,7 +210,7 @@ module.exports = async function runLG(page) {
 
   // ---------- SUMMARY ----------
   const secs = Math.round((Date.now() - t0) / 1000);
-  log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | ladies visited ${visited.size} | feed posts ${stats.scanned} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
+  log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | ladies visited ${visited.size} | feed posts ${stats.scanned}/${MAX_POSTS} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);   // CHANGED: shows the limit
   if (timedOut) log(`⏱️ Ladygram stopped by the time limit (${MAX_RUN_SECONDS}s). The next run carries on.`);
   if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
 };
