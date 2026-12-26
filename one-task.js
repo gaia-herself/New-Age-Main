@@ -6,7 +6,8 @@
 //   1 = new profile picture (save outfit "delulu", take photo,
 //       set as profile picture, delete all saved outfits except F1)
 //   2 = unlock salon item type 7, number 18 (31 emeralds)
-//   3 = unlock salon items 2/17 and 2/31, NO CHECKS (one costs 12 diamonds)   // NEW
+//   3 = unlock salon items 2/17 and 2/31, NO CHECKS (one costs 12 diamonds)
+//   4 = upload avatar.jpg.jfif (next to mspc.js) as the avatar   // NEW
 //
 // ''      = off
 // '1'     = only step 1
@@ -16,15 +17,19 @@
 // The MAIN account is always skipped, for every step.
 // ================================================================
 
+const fs = require('fs');       // NEW
+const path = require('path');   // NEW
+
 module.exports = async function runOneTask(page) {
 
-  const STEPS = '';            // <-- change this
+  const STEPS = '4';            // <-- change this
 
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8884227';
   const MAIN_BASE = 'https://v3.g.ladypopular.com';             // main is on International
   const TEMP_OUTFIT = 'delulu';
   const KEEP_OUTFIT = 'F1';
+  const AVATAR_FILE = 'avatar.jpg.jfif';   // NEW
 
 
   // ==============================================================
@@ -265,7 +270,7 @@ module.exports = async function runOneTask(page) {
 
     for (let p = 1; p <= 30 && !item; p++) {
       const res = await form('/ajax/beauty_salon_lady.php', new URLSearchParams(
-        `type=getItemsByFilter&page=${p}&category_id%5B%5D=${ITEM_TYPE}&archive=0&default_category=0`   // CHANGED: category_id (was categoryid)
+        `type=getItemsByFilter&page=${p}&category_id%5B%5D=${ITEM_TYPE}&archive=0&default_category=0`
       ));
       if (!res || !Array.isArray(res.items)) throw new Error(`Could not read the salon list: ${clean(res)}`);
       item = res.items.find(i => Number(i.type) === ITEM_TYPE && Number(i.num) === ITEM_NUM) || null;
@@ -303,13 +308,13 @@ module.exports = async function runOneTask(page) {
 
 
   // ==============================================================
-  // 3️⃣ STEP 3: SALON ITEMS 2/17 AND 2/31, NO CHECKS            // NEW
+  // 3️⃣ STEP 3: SALON ITEMS 2/17 AND 2/31, NO CHECKS
   // ==============================================================
   // Just two unlock requests, one after the other. No balance check,
   // no diamond guard, no "already unlocked" check. Every reply is logged.
   // A refused item does not stop the next one.
 
-  async function step3() {   // NEW
+  async function step3() {
     const wanted = [
       { type: 2, num: 17 },
       { type: 2, num: 31 }
@@ -330,13 +335,58 @@ module.exports = async function runOneTask(page) {
 
 
   // ==============================================================
+  // 4️⃣ STEP 4: UPLOAD THE AVATAR                               // NEW
+  // ==============================================================
+  // The crop values come from your own capture of this same picture.
+
+  async function uploadAvatar() {   // NEW
+    const file = path.join(__dirname, AVATAR_FILE);
+    if (!fs.existsSync(file)) throw new Error(`${AVATAR_FILE} is not next to mspc.js. Nothing uploaded.`);
+
+    const image = fs.readFileSync(file).toString('base64');
+
+    const res = await page.evaluate(async ({ url, image }) => {
+      const bytes = Uint8Array.from(atob(image), c => c.charCodeAt(0));
+      const data = new FormData();
+      data.append('newAvatar', new Blob([bytes], { type: 'image/jpeg' }), 'avatar.jfif');
+      data.append('type', 'saveAvatar');
+      data.append('avatarModificationsDisabled', 'false');
+      data.append('ratio', '0.19021739130434784');
+      data.append('leftOffset', '0');
+      data.append('topOffset', '10');
+      data.append('previewAvatarWidth', '140');
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
+      try {
+        const reply = await fetch(url, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          body: data,
+          credentials: 'same-origin',
+          signal: ctrl.signal
+        });
+        const text = await reply.text();
+        try { return JSON.parse(text); } catch (e) { return { status: null, http: reply.status, text: text.slice(0, 200) }; }
+      } finally {
+        clearTimeout(timer);
+      }
+    }, { url: BASE + '/ajax/settings.php', image });
+
+    if (!res || res.status !== 1 || !res.avatar) throw new Error(`Avatar upload failed: ${clean(res)}`);
+    console.log(`✅ Avatar set: ${res.avatar}`);
+  }
+
+
+  // ==============================================================
   // 🚀 MAIN
   // ==============================================================
 
   const TASKS = {
     1: { name: 'New profile picture', run: profilePicture },
     2: { name: 'Unlock salon item 7/18', run: unlockSalonItem },
-    3: { name: 'Unlock salon items 2/17 and 2/31 (no checks)', run: step3 }   // NEW
+    3: { name: 'Unlock salon items 2/17 and 2/31 (no checks)', run: step3 },
+    4: { name: 'Upload the avatar', run: uploadAvatar }   // NEW
   };
 
   if (!STEPS.trim()) {
