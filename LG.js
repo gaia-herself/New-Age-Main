@@ -2,17 +2,19 @@
 // 📸 LG.js : Ladygram LIKES ONLY, International account only
 // ================================================================
 // 1) takes posts from the discovery feed and likes each one not liked yet
-// 2) CHANGED: only when that like is NEW, opens her profile and likes 5 more posts not liked yet
+// 2) only when that like is NEW, opens her profile and likes 5 more posts not liked yet
 // 3) the same lady with another newly liked feed post gets 5 more
-// CHANGED: stops at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
+// NEW: runs many requests at once (PARALLEL).
+// Stops at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
 // No comments, no follows, no unfollows.
 // ================================================================
 
 module.exports = async function runLG(page) {
 
   // ---------- SETTINGS (edit only here) ----------
+  const PARALLEL = 8;                // NEW: likes / profile reads running at once. 1 = one at a time.
   const MAX_RUN_SECONDS = 180;       // stop the whole run after this many seconds. 0 = no time limit.
-  const MAX_POSTS = 500;             // CHANGED: was 200. Feed posts to look at per run.
+  const MAX_POSTS = 500;             // feed posts to look at per run
   const PROFILE_LIKES_PER_VISIT = 5; // new likes on her profile each visit. 0 = off.
   const FEED_BATCH = 5;              // posts per feed request
   const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
@@ -37,10 +39,12 @@ module.exports = async function runLG(page) {
   const stats = { scanned: 0, liked: 0, profileLiked: 0, alreadyLiked: 0 };
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
-  const likedIds = new Set();    // never like the same post twice (a second like removes it)
+  const likedIds = new Set();    // never send two likes for one post (a second like removes it)
   const visited = new Set();     // ladies whose profile was opened
   const doneLadies = new Set();  // nothing left to like on her profile
   const resumePage = new Map();  // where to carry on if she appears again
+  const ladyQueue = new Map();   // NEW: one visit at a time per lady
+  const tasks = [];              // NEW: work running in the background
   let profileFails = 0;          // profile read errors in a row
   let followingNow = null;
   let followersNow = null;
@@ -48,10 +52,22 @@ module.exports = async function runLG(page) {
   let timedOut = false;
   const t0 = Date.now();
 
-  const timeUp = () => {
+  // NEW: true when nothing more should be sent (time is up, or something went wrong)
+  const stop = () => {
+    if (stoppedBy) return true;
     if (MAX_RUN_SECONDS > 0 && Date.now() - t0 >= MAX_RUN_SECONDS * 1000) { timedOut = true; return true; }
     return false;
   };
+
+  // NEW: lets at most PARALLEL requests run at the same time
+  let active = 0;
+  const waiting = [];
+  async function limit(fn) {
+    while (active >= PARALLEL) await new Promise(r => waiting.push(r));
+    active++;
+    try { return await fn(); }
+    finally { active--; const next = waiting.shift(); if (next) next(); }
+  }
 
   try {
 
@@ -76,7 +92,7 @@ module.exports = async function runLG(page) {
     const myId = Number(payload.user_id);
     if (!myId) throw new Error('Could not read your Ladygram id from the token.');
 
-    // one request at a time, 60 s limit
+    // one request, 60 s limit
     async function gql(op, query, variables) {
       const text = await page.evaluate(async ({ url, token, op, query, variables }) => {
         const ctrl = new AbortController();
@@ -110,58 +126,61 @@ module.exports = async function runLG(page) {
     async function likeOnce(postId) {
       const key = String(postId);
       if (likedIds.has(key)) return false;
-      try {
-        const ld = await gql('LikePost', Q_LIKE, { id: Number(postId) });
-        const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
-        if (!ok) throw new Error('Like on post ' + postId + ' did not register. Stopping so nothing gets toggled.');
-        likedIds.add(key);
-        return true;
-      } catch (e) {
-        if (String(e.message).includes('Already Liked')) {
-          likedIds.add(key);
-          stats.alreadyLiked++;
+      likedIds.add(key);   // NEW: claimed before sending, so nothing else can send it too
+      return limit(async () => {
+        if (stop()) return false;
+        try {
+          const ld = await gql('LikePost', Q_LIKE, { id: Number(postId) });
+          const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
+          if (!ok) throw new Error('Like on post ' + postId + ' did not register. Stopping so nothing gets toggled.');
+          return true;
+        } catch (e) {
+          if (String(e.message).includes('Already Liked')) { stats.alreadyLiked++; return false; }
+          stoppedBy = stoppedBy || e.message;
           return false;
         }
-        throw e;
-      }
+      });
     }
 
     // like up to 5 posts on her profile that are not liked yet, going back page by page
     async function likeProfile(u) {
       const lady = String(u.id);
       if (PROFILE_LIKES_PER_VISIT <= 0 || profileFails >= 3 || doneLadies.has(lady)) return;
-      visited.add(lady);
       let pageNo = resumePage.get(lady) || 1;
       let got = 0;
       const seenHere = new Set();
 
-      while (!timeUp()) {
+      while (!stop()) {
         let posts;
         try {
-          const d = await gql('GetProfilePosts', Q_PROFILE_POSTS, { id: Number(u.id), page: pageNo, first: PROFILE_PAGE_SIZE });
-          posts = (d.userById && d.userById.posts && d.userById.posts.data) || [];
+          posts = await limit(async () => {
+            if (stop()) return null;
+            const d = await gql('GetProfilePosts', Q_PROFILE_POSTS, { id: Number(u.id), page: pageNo, first: PROFILE_PAGE_SIZE });
+            return (d.userById && d.userById.posts && d.userById.posts.data) || [];
+          });
+          if (posts === null) return;
+          visited.add(lady);
           profileFails = 0;
         } catch (e) {
           profileFails++;
           log(`⚠️ Ladygram: could not read page ${pageNo} of ${u.lady_name} (${String(e.message).slice(0, 160)})`);
-          if (profileFails >= 3) log('⚠️ Ladygram: 3 profile errors in a row. Profile visits are off for the rest of this run.');
+          if (profileFails === 3) log('⚠️ Ladygram: 3 profile errors in a row. Profile visits are off for the rest of this run.');
           return;
         }
 
         const fresh = posts.filter(p => p && p.id && !seenHere.has(String(p.id)));
         if (!fresh.length) { doneLadies.add(lady); return; }   // no more posts
+        fresh.forEach(p => seenHere.add(String(p.id)));
 
-        for (const p of fresh) {
-          seenHere.add(String(p.id));
-          if (timeUp()) return;
-          if (!Array.isArray(p.myReactions)) continue;   // unknown like state: never touch it
-          if (p.myReactions.length > 0) { likedIds.add(String(p.id)); continue; }
-          if (await likeOnce(p.id)) {
-            stats.profileLiked++;
-            got++;
-            if (got >= PROFILE_LIKES_PER_VISIT) { resumePage.set(lady, pageNo); return; }
-          }
-        }
+        // NEW: the unliked ones on this page are liked together
+        const picks = fresh
+          .filter(p => Array.isArray(p.myReactions) && p.myReactions.length === 0 && !likedIds.has(String(p.id)))
+          .slice(0, PROFILE_LIKES_PER_VISIT - got);
+        const results = await Promise.all(picks.map(p => likeOnce(p.id)));
+        const made = results.filter(Boolean).length;
+        got += made;
+        stats.profileLiked += made;
+        if (got >= PROFILE_LIKES_PER_VISIT) { resumePage.set(lady, pageNo); return; }
         pageNo++;
       }
     }
@@ -174,29 +193,33 @@ module.exports = async function runLG(page) {
     const seen = new Set();
     let cacheIndex = 1, emptyBatches = 0;
 
-    while (stats.scanned < MAX_POSTS && !timeUp()) {
+    while (stats.scanned < MAX_POSTS && !stop()) {
       const d = await gql('GetDiscoveryFeed', Q_FEED, { count: FEED_BATCH, cacheIndex });
       const items = (d.me && d.me.feedDiscovery) || [];
       if (!items.length) break;
 
       let fresh = 0;
       for (const it of items) {
-        if (stats.scanned >= MAX_POSTS || timeUp()) break;
+        if (stats.scanned >= MAX_POSTS || stop()) break;
         const c = it && it.content;
         if (!c || !c.id || !Array.isArray(c.myReactions) || !c.user) continue;   // not a post
         if (seen.has(c.id)) continue;
         seen.add(c.id); fresh++; stats.scanned++;
-        if (c.myReactions.length > 0) likedIds.add(String(c.id));
+        if (c.myReactions.length > 0) { likedIds.add(String(c.id)); continue; }
 
         const u = c.user;
         if (Number(u.id) === myId || u.isBlocked) continue;
         if (skipSet.has(Number(u.id)) || skipLadySet.has(`${u.game_id}:${u.lady_id}`)) continue;
 
-        // CHANGED: her profile is visited only after a NEW like on the feed post
-        if (c.myReactions.length === 0 && await likeOnce(c.id)) {
+        // NEW: runs in the background while the feed carries on
+        tasks.push((async () => {
+          if (!await likeOnce(c.id)) return;
           stats.liked++;
-          await likeProfile(u);
-        }
+          const lady = String(u.id);
+          const turn = (ladyQueue.get(lady) || Promise.resolve()).then(() => likeProfile(u));
+          ladyQueue.set(lady, turn);
+          await turn;
+        })().catch(e => { stoppedBy = stoppedBy || e.message; }));
       }
 
       emptyBatches = fresh === 0 ? emptyBatches + 1 : 0;
@@ -205,12 +228,14 @@ module.exports = async function runLG(page) {
     }
 
   } catch (e) {
-    stoppedBy = e.message;
+    stoppedBy = stoppedBy || e.message;
   }
+
+  await Promise.all(tasks);   // NEW: wait for the background work to finish
 
   // ---------- SUMMARY ----------
   const secs = Math.round((Date.now() - t0) / 1000);
-  log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | ladies visited ${visited.size} | feed posts ${stats.scanned}/${MAX_POSTS} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);   // CHANGED: shows the limit
+  log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | ladies visited ${visited.size} | feed posts ${stats.scanned}/${MAX_POSTS} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
   if (timedOut) log(`⏱️ Ladygram stopped by the time limit (${MAX_RUN_SECONDS}s). The next run carries on.`);
   if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
 };
