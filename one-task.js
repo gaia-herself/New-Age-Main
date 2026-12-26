@@ -7,7 +7,8 @@
 //       set as profile picture, delete all saved outfits except F1)
 //   2 = unlock salon item type 7, number 18 (31 emeralds)
 //   3 = unlock salon items 2/17 and 2/31, NO CHECKS (one costs 12 diamonds)
-//   4 = upload avatar.jpg.jfif (next to mspc.js) as the avatar   // NEW
+//   4 = upload the file named "avatar" (next to mspc.js) as the avatar.   // CHANGED
+//       Any picture type. It must be cropped to a square first.
 //
 // ''      = off
 // '1'     = only step 1
@@ -17,19 +18,18 @@
 // The MAIN account is always skipped, for every step.
 // ================================================================
 
-const fs = require('fs');       // NEW
-const path = require('path');   // NEW
+const fs = require('fs');
+const path = require('path');
 
 module.exports = async function runOneTask(page) {
 
-  const STEPS = '';            // <-- change this
+  const STEPS = '4';            // <-- change this
 
   const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const MAIN_LADY_ID = process.env.MAIN_LADY_ID || '8884227';
   const MAIN_BASE = 'https://v3.g.ladypopular.com';             // main is on International
   const TEMP_OUTFIT = 'delulu';
   const KEEP_OUTFIT = 'F1';
-  const AVATAR_FILE = 'avatar.jpg.jfif';   // NEW
 
 
   // ==============================================================
@@ -335,25 +335,47 @@ module.exports = async function runOneTask(page) {
 
 
   // ==============================================================
-  // 4️⃣ STEP 4: UPLOAD THE AVATAR                               // NEW
+  // 4️⃣ STEP 4: UPLOAD THE AVATAR                               // CHANGED
   // ==============================================================
-  // The crop values come from your own capture of this same picture.
+  // Takes the one file named avatar.<anything>, turns it into a JPEG,
+  // and uploads it. Square pictures only, so no moving is needed.
 
-  async function uploadAvatar() {   // NEW
-    const file = path.join(__dirname, AVATAR_FILE);
-    if (!fs.existsSync(file)) throw new Error(`${AVATAR_FILE} is not next to mspc.js. Nothing uploaded.`);
+  async function uploadAvatar() {
+    const names = fs.readdirSync(__dirname).filter(n => /^avatar\./i.test(n));
+    if (!names.length) throw new Error('No file named "avatar" next to mspc.js. Nothing uploaded.');
+    if (names.length > 1) throw new Error(`More than one avatar file: ${names.join(', ')}. Keep only one. Nothing uploaded.`);
 
-    const image = fs.readFileSync(file).toString('base64');
+    const image = fs.readFileSync(path.join(__dirname, names[0])).toString('base64');
 
     const res = await page.evaluate(async ({ url, image }) => {
       const bytes = Uint8Array.from(atob(image), c => c.charCodeAt(0));
+
+      let bitmap;
+      try { bitmap = await createImageBitmap(new Blob([bytes])); }
+      catch (e) { return { problem: 'the file is not a picture the browser can read' }; }
+
+      const { width, height } = bitmap;
+      if (Math.abs(width - height) > Math.max(width, height) * 0.02) {
+        return { problem: `the picture is not square (${width} x ${height})` };
+      }
+
+      const side = Math.min(width, height);
+      const canvas = document.createElement('canvas');
+      canvas.width = side;
+      canvas.height = side;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';            // see-through parts become white
+      ctx.fillRect(0, 0, side, side);
+      ctx.drawImage(bitmap, 0, 0);
+      const jpeg = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.95));
+
       const data = new FormData();
-      data.append('newAvatar', new Blob([bytes], { type: 'image/jpeg' }), 'avatar.jfif');
+      data.append('newAvatar', jpeg, 'avatar.jpg');
       data.append('type', 'saveAvatar');
       data.append('avatarModificationsDisabled', 'false');
-      data.append('ratio', '0.19021739130434784');
+      data.append('ratio', String(140 / side));
       data.append('leftOffset', '0');
-      data.append('topOffset', '10');
+      data.append('topOffset', '0');
       data.append('previewAvatarWidth', '140');
 
       const ctrl = new AbortController();
@@ -373,8 +395,9 @@ module.exports = async function runOneTask(page) {
       }
     }, { url: BASE + '/ajax/settings.php', image });
 
+    if (res && res.problem) throw new Error(`${names[0]}: ${res.problem}. Nothing uploaded.`);
     if (!res || res.status !== 1 || !res.avatar) throw new Error(`Avatar upload failed: ${clean(res)}`);
-    console.log(`✅ Avatar set: ${res.avatar}`);
+    console.log(`✅ Avatar set from ${names[0]}: ${res.avatar}`);
   }
 
 
@@ -386,7 +409,7 @@ module.exports = async function runOneTask(page) {
     1: { name: 'New profile picture', run: profilePicture },
     2: { name: 'Unlock salon item 7/18', run: unlockSalonItem },
     3: { name: 'Unlock salon items 2/17 and 2/31 (no checks)', run: step3 },
-    4: { name: 'Upload the avatar', run: uploadAvatar }   // NEW
+    4: { name: 'Upload the avatar', run: uploadAvatar }
   };
 
   if (!STEPS.trim()) {
