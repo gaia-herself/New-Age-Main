@@ -24,6 +24,8 @@
 //
 // NEW safety: before EVERY click at least 3 emeralds must be left. After every click the emeralds
 // and diamonds come from the game's reply; diamonds must never drop (checked on clicks and zone entry).
+// NEW (Phase I): among the cells around the chosen hint, click the one that touches the most hints.
+// Random only on a tie.
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -629,7 +631,7 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
 
 
   // ==============================================================
-  // 🎮 PLAY LOGIC (your solver, unchanged, shared by live and flashback)
+  // 🎮 PLAY LOGIC (your solver, shared by live and flashback)
   // ==============================================================
 
   async function playTeleportGame(teleportUrl, eventId, tag) {
@@ -824,19 +826,19 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
           const targetNeighbors = getNeighbors(hr, hc).filter(nk => highProb.has(key(nk)));
 
           if (targetNeighbors.length) {
-            let clickTarget;
-            if (targetNeighbors.length === 1) {
-              clickTarget = targetNeighbors[0];
-            } else {
-              if (!sacrificialHint.has(chosenH.cell)) {
-                const others = targetNeighbors.filter(t => key(t) !== chosenH.cell);
-                clickTarget = others.length ? randomPick(others) : randomPick(targetNeighbors);
-              } else {
-                clickTarget = randomPick(targetNeighbors);
-              }
+            // CHANGED: same candidates as before (the chosen hint itself is left out when there are others)
+            let pool = targetNeighbors;
+            if (targetNeighbors.length > 1 && !sacrificialHint.has(chosenH.cell)) {
+              const others = targetNeighbors.filter(t => key(t) !== chosenH.cell);
+              if (others.length) pool = others;
             }
 
-            console.log(`🎯 ${P} Phase I click:`, clickTarget);
+            // NEW: click the candidate whose 3x3 (itself included) holds the most hints; random only on a tie
+            const hintsTouched = ([r, c]) => getNeighbors(r, c).filter(nk => hintSet.has(key(nk))).length;
+            const mostHints = Math.max(...pool.map(hintsTouched));
+            const clickTarget = randomPick(pool.filter(t => hintsTouched(t) === mostHints));
+
+            console.log(`🎯 ${P} Phase I click:`, clickTarget, `| touches ${mostHints} hint(s)`);   // CHANGED: count shown
             await openCell(clickTarget);
             clicked = true;
           }
