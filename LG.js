@@ -4,6 +4,7 @@
 // NEW: TASKS (ALL servers), from the "Mini Controller" tab (env TASKS_CONFIG):
 //   - block the listed Unique IDs (already blocked ones are skipped)
 //   - delete every review on this account
+//   - International only takes part in these when D1 "Include INT" is ticked
 // LIKES (International main account only):
 // 1) takes posts from the discovery feed and likes each one not liked yet
 // 2) only when that like is NEW, opens her profile and likes 5 more posts not liked yet
@@ -42,15 +43,23 @@ module.exports = async function runLG(page) {
   // NEW: what the Mini Controller tab asked for
   let blockList = [];
   let deleteReviews = false;
+  let includeInt = false;
   const rawTasks = String(process.env.TASKS_CONFIG || '').trim();
   if (rawTasks) {
     try {
       const cfg = JSON.parse(rawTasks);
       if (Array.isArray(cfg.block)) blockList = [...new Set(cfg.block.map(x => String(x).trim()).filter(Boolean))];
       deleteReviews = cfg.delete_reviews === true;
+      includeInt = cfg.include_int === true;
     } catch (e) {
       log(`❌ TASKS_CONFIG is not valid (${e.message}). No block or review tasks this run.`);
     }
+  }
+  // NEW: International is left out of the tasks unless it is ticked
+  if (BASE === DEFAULT_BASE && !includeInt && (blockList.length > 0 || deleteReviews)) {
+    log('⏭️ Ladygram: International is left out of block and delete reviews (Include INT is not ticked).');
+    blockList = [];
+    deleteReviews = false;
   }
   const hasTasks = blockList.length > 0 || deleteReviews;   // NEW
 
