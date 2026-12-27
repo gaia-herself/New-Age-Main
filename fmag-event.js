@@ -24,13 +24,12 @@
 // Nothing more to get: no zone active, next entry not free, flashback ends
 // before that entry returns -> deactivated (so the slot is freed).
 // Shapes: the page drawing wins, the table is only the backup.
-// Strategy A (CHANGED): stray stars are grouped into piles (touching stars, diagonals included).
-//   A pile is one shape. Two piles count as one shape only if a pending shape can really cover both.
-//   A pile with only one possible position is finished first. Otherwise the click that splits the
-//   possible positions most evenly (whatever the answer) is played. A pile with no possible position
-//   is skipped, never waited on. Strategy B starts only when no stray stars remain (or all piles are stuck).
-//   NEW: a square that is in EVERY possible position of a pile (a sure star) is clicked before any guess.
-//   NEW: a position with no closed square left is impossible (that item would have dropped already).
+// Strategy A (CHANGED), used while there are stray stars. Every click touches a star (up, down, left, right).
+//   Stars that touch (diagonals too) form one pile. Only items not owned, rotated, never mirrored.
+//   A position needs a closed square left, never touches a pile it does not cover, and each item is used once.
+//   Order: 1) a pile with ONE position is finished  2) a sure star  3) test if two piles are one item
+//   4) the square used by the biggest share of a pile's positions.
+//   Strategy B starts only when no stray stars remain (or all piles are stuck).
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -481,9 +480,9 @@ module.exports = async function runFMagEvent(page) {
     }
 
     // ---- placements / strategies
-    // ignoreStrays = true (NEW): every position where the shape fits on closed / stray cells, without the
+    // ignoreStrays = true: every position where the shape fits on closed / stray cells, without the
     // old rule "must cover all strays". Strategy A works per pile and checks that itself.
-    function placements(base, ignoreStrays) {   // CHANGED: ignoreStrays added
+    function placements(base, ignoreStrays) {
       const res = [], seen = new Set(), Rn = R(), Cn = C();
       const strays = []; grid.forEach((row, r) => row.forEach((_, c) => { if (isP(r, c)) strays.push(r * Cn + c); }));
       for (const sh of rotations(base)) {
@@ -492,7 +491,7 @@ module.exports = async function runFMagEvent(page) {
           const abs = sh.map(([a, b]) => [r0 + a, c0 + b]);
           if (!abs.every(([r, c]) => closed(r, c) || isP(r, c))) continue;
           const idx = abs.map(([r, c]) => r * Cn + c);
-          if (!ignoreStrays && !strays.every(s => idx.includes(s))) continue;   // CHANGED
+          if (!ignoreStrays && !strays.every(s => idx.includes(s))) continue;
           const k = idx.slice().sort((x, y) => x - y).join(',');
           if (seen.has(k)) continue; seen.add(k); res.push(idx);
         }
@@ -501,7 +500,7 @@ module.exports = async function runFMagEvent(page) {
     }
     const pendingFigs = () => [...new Set(items.filter(i => !i.owned && shapes[i.fig]).map(i => i.fig))];
 
-    // NEW: stray stars that touch (8 directions) form one pile. Shapes never touch, so a pile is one shape.
+    // stray stars that touch (8 directions) form one pile. Shapes never touch, so a pile is one shape.
     function strayClusters() {
       const Rn = R(), Cn = C(), seenC = new Set(), out = [];
       for (let r = 0; r < Rn; r++) for (let c = 0; c < Cn; c++) {
@@ -525,7 +524,7 @@ module.exports = async function runFMagEvent(page) {
       return out;
     }
 
-    // NEW: a placement is valid when every pile is either fully covered by it, or not covered at all
+    // a placement is valid when every pile is either fully covered by it, or not covered at all
     // AND not touching it (two different shapes never touch).
     function placementValid(p, clusters) {
       const Cn = C(), Rn = R(), pset = new Set(p);
@@ -552,68 +551,97 @@ module.exports = async function runFMagEvent(page) {
     function pickClick() {
       const Rn = R(), Cn = C(), figs = pendingFigs();
       const strays = []; grid.forEach((row, r) => row.forEach((_, c) => { if (isP(r, c)) strays.push([r, c]); }));
-      if (strays.length) {   // strategy A (CHANGED: per pile, most informative click)
+      if (strays.length) {   // strategy A: every click touches a star
         const clusters = strayClusters();
+        const isClosedIdx = i => closed(Math.floor(i / Cn), i % Cn);
         const all = [];
-        for (const f of figs) for (const p of placements(shapes[f], true)) if (p.some(i => closed(Math.floor(i / Cn), i % Cn)) && placementValid(p, clusters)) all.push({ f, p, set: new Set(p) });   // CHANGED: a position with nothing left to open is impossible
+        for (const f of figs) for (const p of placements(shapes[f], true)) if (p.some(isClosedIdx) && placementValid(p, clusters)) all.push({ f, p, set: new Set(p) });
 
-        // NEW: every pile with the valid placements that cover it completely
-        const piles = clusters.map(cl => ({ cl, clSet: new Set(cl), opts: all.filter(x => cl.every(i => x.set.has(i))) }));
-        const live = piles.filter(x => x.opts.length > 0);   // a pile with no option is stuck: skipped, never waited on
-        const stuck = piles.length - live.length;
-        const closedOf = x => x.p.filter(i => closed(Math.floor(i / Cn), i % Cn));
-        const nearPile = (pile, i) => { const r = Math.floor(i / Cn), c = i % Cn; return [[1,0],[-1,0],[0,1],[0,-1]].some(([dr, dc]) => { const rr = r + dr, cc = c + dc; return rr >= 0 && rr < Rn && cc >= 0 && cc < Cn && pile.clSet.has(rr * Cn + cc); }); };
+        // every pile with the valid positions that cover it completely
+        const piles = clusters.map(cl => ({ cl, opts: all.filter(x => cl.every(i => x.set.has(i))) }));
 
-        if (live.length) {
-          // NEW rule 3: a pile with exactly one possible position is finished first (fewest missing squares first)
-          let sure = null;
-          for (const pile of live) {
-            if (pile.opts.length !== 1) continue;
-            const cc = closedOf(pile.opts[0]);
-            if (cc.length && (!sure || cc.length < sure.cc.length)) sure = { pile, cc };
-          }
-          if (sure) {
-            const idx = sure.cc.find(i => nearPile(sure.pile, i)) !== undefined ? sure.cc.find(i => nearPile(sure.pile, i)) : sure.cc[0];
-            return { strategy: 'A', idx, note: `piles ${piles.length} (stuck ${stuck}), pile of ${sure.pile.cl.length} star(s) has ONE possible position, ${sure.cc.length} square(s) missing, finishing it` };
-          }
-
-          // NEW: sure star. A closed square that is inside EVERY possible position of a pile must be a star.
-          // Click it before any guess. A square touching the pile is preferred.
-          let certain = null;
-          for (const pile of live) {
-            for (const i of closedOf(pile.opts[0])) {
-              if (!pile.opts.every(x => x.set.has(i))) continue;
-              const n = nearPile(pile, i) ? 1 : 0;
-              if (!certain || n > certain.n) certain = { idx: i, n, pile };
+        // each item only once: if a pile can only be one item, no SEPARATE pile can be that item
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const X of piles) {
+            const fs = [...new Set(X.opts.map(x => x.f))];
+            if (fs.length !== 1 || items.filter(i => !i.owned && i.fig === fs[0]).length !== 1) continue;
+            for (const Y of piles) {
+              if (Y === X) continue;
+              const keep = Y.opts.filter(x => x.f !== fs[0] || X.cl.every(i => x.set.has(i)));
+              if (keep.length !== Y.opts.length) { Y.opts = keep; changed = true; }
             }
           }
-          if (certain) {
-            return { strategy: 'A', idx: certain.idx, note: `piles ${piles.length} (stuck ${stuck}), SURE star for a pile of ${certain.pile.cl.length} star(s), it is in all ${certain.pile.opts.length} possible positions` };
+        }
+
+        const live = piles.filter(x => x.opts.length > 0);
+        const stuck = piles.length - live.length;
+        const head = `piles ${piles.length} (stuck ${stuck})`;
+
+        // closed squares directly up / down / left / right of a pile's stars
+        const touching = pile => {
+          const out = new Set();
+          pile.cl.forEach(i => {
+            const r = Math.floor(i / Cn), c = i % Cn;
+            [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr, dc]) => {
+              const rr = r + dr, cc = c + dc;
+              if (rr >= 0 && rr < Rn && cc >= 0 && cc < Cn && closed(rr, cc)) out.add(rr * Cn + cc);
+            });
+          });
+          return [...out].sort((a, b) => a - b);
+        };
+
+        if (live.length) {
+          // 1) a pile with exactly one possible position is finished first (fewest squares missing first)
+          let one = null;
+          for (const pile of live) {
+            if (pile.opts.length !== 1) continue;
+            const missing = pile.opts[0].p.filter(isClosedIdx).length;
+            const next = touching(pile).find(i => pile.opts[0].set.has(i));
+            if (next !== undefined && (!one || missing < one.missing)) one = { pile, idx: next, missing };
+          }
+          if (one) return { strategy: 'A', idx: one.idx, note: `${head}, pile of ${one.pile.cl.length} star(s) has ONE possible position, ${one.missing} square(s) missing, finishing it` };
+
+          // 2) sure star: a touching square that is in every position of its pile
+          for (const pile of live) {
+            const idx = touching(pile).find(i => pile.opts.every(x => x.set.has(i)));
+            if (idx !== undefined) return { strategy: 'A', idx, note: `${head}, SURE star, in all ${pile.opts.length} positions of a pile of ${pile.cl.length} star(s)` };
           }
 
-          // NEW rules 4-6: for every square that could be a star, count the options that die if it is a star
-          // and if it is empty. The best square splits the options most evenly (min of the two kills is highest).
+          // 3) could two piles be one item? test that first
+          let join = null;
+          for (const pile of live) {
+            const joining = pile.opts.filter(x => piles.some(o => o !== pile && o.cl.every(i => x.set.has(i))));
+            if (!joining.length) continue;
+            for (const i of touching(pile)) {
+              const n = joining.filter(x => x.set.has(i)).length;
+              if (!n) continue;
+              const share = pile.opts.filter(x => x.set.has(i)).length / pile.opts.length;
+              if (!join || n > join.n || (n === join.n && share > join.share)) join = { idx: i, n, share, total: joining.length };
+            }
+          }
+          if (join) return { strategy: 'A', idx: join.idx, note: `${head}, testing a connection between piles, square is in ${join.n} of ${join.total} joining positions` };
+
+          // 4) the touching square used by the biggest share of a pile's positions
           let best = null;
           for (const pile of live) {
-            const cells = new Set();
-            pile.opts.forEach(x => closedOf(x).forEach(i => cells.add(i)));
-            for (const i of cells) {
-              const a = pile.opts.filter(x => x.set.has(i)).length;   // options that stay if it is a star
-              const b = pile.opts.length - a;                         // options that stay if it is empty
-              const sc = Math.min(a, b);                              // kills if empty = a, kills if star = b
-              const n = nearPile(pile, i) ? 1 : 0;
-              if (!best || sc > best.sc || (sc === best.sc && (a > best.a || (a === best.a && n > best.n)))) {
-                best = { idx: i, sc, a, b, n, pile };
+            for (const i of touching(pile)) {
+              const a = pile.opts.filter(x => x.set.has(i)).length;
+              if (!a) continue;
+              const n = pile.opts.length, share = a / n;
+              if (!best || share > best.share || (share === best.share && (n < best.n || (n === best.n && i < best.idx)))) {
+                best = { idx: i, a, n, share, pile };
               }
             }
           }
           if (best) {
             const alive = [...new Set(best.pile.opts.map(x => x.f))].join(',');
-            return { strategy: 'A', idx: best.idx, note: `piles ${piles.length} (stuck ${stuck}), pile of ${best.pile.cl.length} star(s), options ${best.pile.opts.length}, kills if star ${best.b} / if empty ${best.a}, shapes possible ${alive}` };
+            return { strategy: 'A', idx: best.idx, note: `${head}, pile of ${best.pile.cl.length} star(s), likeliest square, in ${best.a} of ${best.n} positions, shapes possible ${alive}` };
           }
         }
 
-        // fallback (old behaviour): click a closed cell next to a stray; if there is none, strategy B takes over
+        // backup: click a closed cell next to a stray; if there is none, strategy B takes over
         const cand2 = [];
         strays.forEach(([r, c]) => [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr, dc]) => { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < Rn && cc >= 0 && cc < Cn && closed(rr, cc)) cand2.push(rr * Cn + cc); }));
         if (cand2.length) return { strategy: 'A', idx: cand2[0], note: `piles ${piles.length} (stuck ${stuck}), no consistent placement found, clicking next to a stray` };
