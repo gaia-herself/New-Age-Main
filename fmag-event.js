@@ -29,6 +29,8 @@
 //   A pile with only one possible position is finished first. Otherwise the click that splits the
 //   possible positions most evenly (whatever the answer) is played. A pile with no possible position
 //   is skipped, never waited on. Strategy B starts only when no stray stars remain (or all piles are stuck).
+//   NEW: a square that is in EVERY possible position of a pile (a sure star) is clicked before any guess.
+//   NEW: a position with no closed square left is impossible (that item would have dropped already).
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -553,7 +555,7 @@ module.exports = async function runFMagEvent(page) {
       if (strays.length) {   // strategy A (CHANGED: per pile, most informative click)
         const clusters = strayClusters();
         const all = [];
-        for (const f of figs) for (const p of placements(shapes[f], true)) if (placementValid(p, clusters)) all.push({ f, p, set: new Set(p) });
+        for (const f of figs) for (const p of placements(shapes[f], true)) if (p.some(i => closed(Math.floor(i / Cn), i % Cn)) && placementValid(p, clusters)) all.push({ f, p, set: new Set(p) });   // CHANGED: a position with nothing left to open is impossible
 
         // NEW: every pile with the valid placements that cover it completely
         const piles = clusters.map(cl => ({ cl, clSet: new Set(cl), opts: all.filter(x => cl.every(i => x.set.has(i))) }));
@@ -573,6 +575,20 @@ module.exports = async function runFMagEvent(page) {
           if (sure) {
             const idx = sure.cc.find(i => nearPile(sure.pile, i)) !== undefined ? sure.cc.find(i => nearPile(sure.pile, i)) : sure.cc[0];
             return { strategy: 'A', idx, note: `piles ${piles.length} (stuck ${stuck}), pile of ${sure.pile.cl.length} star(s) has ONE possible position, ${sure.cc.length} square(s) missing, finishing it` };
+          }
+
+          // NEW: sure star. A closed square that is inside EVERY possible position of a pile must be a star.
+          // Click it before any guess. A square touching the pile is preferred.
+          let certain = null;
+          for (const pile of live) {
+            for (const i of closedOf(pile.opts[0])) {
+              if (!pile.opts.every(x => x.set.has(i))) continue;
+              const n = nearPile(pile, i) ? 1 : 0;
+              if (!certain || n > certain.n) certain = { idx: i, n, pile };
+            }
+          }
+          if (certain) {
+            return { strategy: 'A', idx: certain.idx, note: `piles ${piles.length} (stuck ${stuck}), SURE star for a pile of ${certain.pile.cl.length} star(s), it is in all ${certain.pile.opts.length} possible positions` };
           }
 
           // NEW rules 4-6: for every square that could be a star, count the options that die if it is a star
