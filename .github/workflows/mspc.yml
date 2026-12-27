@@ -53,6 +53,11 @@ on:
         required: false
         default: 'false'
         type: string
+      tasks_config:                                                             # NEW
+        description: 'Mini Controller tasks (JSON, sent by the trigger GAS). Leave empty for no tasks.'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   run-mspc:
@@ -116,6 +121,7 @@ jobs:
           SOLITAIRE_CONFIG: ${{ github.event.inputs.solitaire_config || '' }}
           DICE_CONFIG: ${{ github.event.inputs.dice_config || '' }}
           QUICK_CHECK: ${{ github.event.inputs.quick_check || 'false' }}
+          TASKS_CONFIG: ${{ github.event.inputs.tasks_config || '' }}           # NEW
           BOARD_PUBLISH: 1
           MAIN_LADY_ID: 8884227                                                 # 1-International is the main
 
