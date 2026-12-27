@@ -1,25 +1,30 @@
 // ================================================================
-// 📸 LG.js : Ladygram LIKES ONLY, International account only
+// 📸 LG.js : Ladygram
 // ================================================================
+// NEW: TASKS (ALL servers), from the "Mini Controller" tab (env TASKS_CONFIG):
+//   - block the listed Unique IDs (already blocked ones are skipped)
+//   - delete every review on this account
+// LIKES (International main account only):
 // 1) takes posts from the discovery feed and likes each one not liked yet
 // 2) only when that like is NEW, opens her profile and likes 5 more posts not liked yet
 // 3) the same lady with another newly liked feed post gets 5 more
-// NEW: runs many requests at once (PARALLEL).
-// Stops at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
+// Runs many requests at once (PARALLEL).
+// Likes stop at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
 // No comments, no follows, no unfollows.
 // ================================================================
 
 module.exports = async function runLG(page) {
 
   // ---------- SETTINGS (edit only here) ----------
-  const PARALLEL = 8;                // NEW: likes / profile reads running at once. 1 = one at a time.
-  const MAX_RUN_SECONDS = 180;       // stop the whole run after this many seconds. 0 = no time limit.
+  const PARALLEL = 8;                // likes / profile reads running at once. 1 = one at a time.
+  const MAX_RUN_SECONDS = 180;       // stop the likes after this many seconds. 0 = no time limit.
   const MAX_POSTS = 500;             // feed posts to look at per run
   const PROFILE_LIKES_PER_VISIT = 5; // new likes on her profile each visit. 0 = off.
   const FEED_BATCH = 5;              // posts per feed request
   const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
+  const TASK_MAX_SECONDS = 120;      // NEW: time limit for block + reviews. The rest waits for the next run.
 
-  // ---------- PEOPLE TO NEVER TOUCH ----------
+  // ---------- PEOPLE TO NEVER TOUCH (for likes) ----------
   const SKIP_IDS = [816, 2838, 3921, 355, 10737, 6767, 6765, 102, 906];   // Ladygram ids
   const SKIP_LADIES = ['pl:472989', 'pl:231'];                            // 'server:ladyId'
 
@@ -34,8 +39,24 @@ module.exports = async function runLG(page) {
   const safe = s => String(s).replace(/\[/g, '(').replace(/\]/g, ')');
   const log = s => console.log(safe(s));
 
-  if (BASE !== DEFAULT_BASE) { log('📸 Ladygram: not the International server. Skipping.'); return; }
+  // NEW: what the Mini Controller tab asked for
+  let blockList = [];
+  let deleteReviews = false;
+  const rawTasks = String(process.env.TASKS_CONFIG || '').trim();
+  if (rawTasks) {
+    try {
+      const cfg = JSON.parse(rawTasks);
+      if (Array.isArray(cfg.block)) blockList = [...new Set(cfg.block.map(x => String(x).trim()).filter(Boolean))];
+      deleteReviews = cfg.delete_reviews === true;
+    } catch (e) {
+      log(`❌ TASKS_CONFIG is not valid (${e.message}). No block or review tasks this run.`);
+    }
+  }
+  const hasTasks = blockList.length > 0 || deleteReviews;   // NEW
 
+  if (BASE !== DEFAULT_BASE && !hasTasks) { log('📸 Ladygram: not the International server. Skipping.'); return; }   // CHANGED
+
+  let doLikes = false;   // NEW
   const stats = { scanned: 0, liked: 0, profileLiked: 0, alreadyLiked: 0 };
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
@@ -43,23 +64,23 @@ module.exports = async function runLG(page) {
   const visited = new Set();     // ladies whose profile was opened
   const doneLadies = new Set();  // nothing left to like on her profile
   const resumePage = new Map();  // where to carry on if she appears again
-  const ladyQueue = new Map();   // NEW: one visit at a time per lady
-  const tasks = [];              // NEW: work running in the background
+  const ladyQueue = new Map();   // one visit at a time per lady
+  const tasks = [];              // work running in the background
   let profileFails = 0;          // profile read errors in a row
   let followingNow = null;
   let followersNow = null;
   let stoppedBy = '';
   let timedOut = false;
-  const t0 = Date.now();
+  let t0 = Date.now();           // CHANGED: restarted when the likes begin
 
-  // NEW: true when nothing more should be sent (time is up, or something went wrong)
+  // true when nothing more should be sent (time is up, or something went wrong)
   const stop = () => {
     if (stoppedBy) return true;
     if (MAX_RUN_SECONDS > 0 && Date.now() - t0 >= MAX_RUN_SECONDS * 1000) { timedOut = true; return true; }
     return false;
   };
 
-  // NEW: lets at most PARALLEL requests run at the same time
+  // lets at most PARALLEL requests run at the same time
   let active = 0;
   const waiting = [];
   async function limit(fn) {
@@ -74,7 +95,11 @@ module.exports = async function runLG(page) {
     await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
     const ladyId = await page.evaluate(() => (typeof LADY_ID !== 'undefined' ? String(LADY_ID) : null));
-    if (ladyId !== MAIN_LADY_ID) { log(`📸 Ladygram: not the International main account (Lady ID ${ladyId}). Skipping.`); return; }
+    doLikes = BASE === DEFAULT_BASE && ladyId === MAIN_LADY_ID;   // NEW
+    if (!doLikes && !hasTasks) { log(`📸 Ladygram: not the International main account (Lady ID ${ladyId}). Skipping.`); return; }   // CHANGED
+
+    // NEW: use the Ladygram address this server's own page gives
+    const gramUrl = await page.evaluate(() => window.LADYGRAM_BACKEND_URL || null) || GRAM_URL;
 
     // ---------- token ----------
     const tokenText = await page.evaluate(async () => {
@@ -109,7 +134,7 @@ module.exports = async function runLG(page) {
           });
           return await r.text();
         } finally { clearTimeout(timer); }
-      }, { url: GRAM_URL, token, op, query, variables });
+      }, { url: gramUrl, token, op, query, variables });   // CHANGED
       let j;
       try { j = JSON.parse(text); } catch (e) { throw new Error(op + ': unreadable reply: ' + String(text).slice(0, 150)); }
       if (j.errors) throw new Error(op + ': ' + JSON.stringify(j.errors).slice(0, 250));
@@ -121,12 +146,87 @@ module.exports = async function runLG(page) {
     const Q_FEED = 'query GetDiscoveryFeed($count: Int, $cacheIndex: Int) { me { id feedDiscovery(count: $count, cacheIndex: $cacheIndex) { id type content { ... on Post { id user { id game_id lady_id lady_name lady_level isFollowedByMe isBlocked } contents { type body } myReactions { id type } } } } } }';
     const Q_PROFILE_POSTS = 'query GetProfilePosts($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id posts(page: $page, first: $first) { data { id myReactions { id type } contents(types: [1, 2]) { id type body } } } } }';
     const Q_LIKE = 'mutation LikePost($id: Int!) { likePost(id: $id) { reactions_count myReactions { id type } } }';
+    // NEW
+    const Q_SEARCH = 'query GetSearchLadies($ladyName: String!) { lady(lady_name: $ladyName) { id game_id lady_name lady_level } }';
+    const Q_BLOCKED = 'query GetProfile($id: Int!) { userById(id: $id) { id isBlocked } }';
+    const Q_BLOCK = 'mutation BlockUser($id: Int!) { blockUser(id: $id) { id } }';
+    const Q_REVIEWS = 'query GetProfileReviews($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id reviews(page: $page, first: $first) { data { id } } } }';
+    const Q_DELETE_REVIEW = 'mutation ProfileDeleteUserReview($id: Int!) { deleteUserReview(id: $id) }';
+
+    // ---------- NEW: BLOCK + DELETE REVIEWS (all servers) ----------
+    const taskStart = Date.now();
+    const taskTimeUp = () => Date.now() - taskStart >= TASK_MAX_SECONDS * 1000;
+
+    async function runBlock() {
+      const n = { done: 0, already: 0, notFound: 0, failed: 0, later: 0 };
+      await Promise.all(blockList.map(uid => limit(async () => {
+        if (taskTimeUp()) { n.later++; return; }
+        try {
+          const found = (await gql('GetSearchLadies', Q_SEARCH, { ladyName: uid })).lady || [];
+          if (found.length !== 1) {
+            n.notFound++;
+            log(`⚠️ Block: ID ${uid} gave ${found.length} results. Not blocking.`);
+            return;
+          }
+          const u = found[0];
+          if (Number(u.id) === myId) return;
+          const prof = (await gql('GetProfile', Q_BLOCKED, { id: Number(u.id) })).userById;
+          if (!prof) throw new Error('profile missing');
+          if (prof.isBlocked === true) { n.already++; return; }
+          const res = (await gql('BlockUser', Q_BLOCK, { id: Number(u.id) })).blockUser;
+          if (!res || Number(res.id) !== Number(u.id)) throw new Error('block did not register');
+          n.done++;
+          log(`🚫 Blocked ${u.lady_name} (${u.game_id}, level ${u.lady_level}) from ID ${uid}`);
+        } catch (e) {
+          n.failed++;
+          log(`⚠️ Block: ID ${uid} failed: ${String(e.message).slice(0, 160)}`);
+        }
+      })));
+      log(`🚫 Block: listed ${blockList.length} | blocked now ${n.done} | already blocked ${n.already} | not found ${n.notFound} | failed ${n.failed}` + (n.later ? ` | left for next run ${n.later}` : ''));
+    }
+
+    async function runDeleteReviews() {
+      let deleted = 0, failed = 0, firstError = '';
+      const tried = new Set();
+      while (!taskTimeUp()) {
+        // always page 1: deleted reviews drop off and older ones move up
+        const d = await gql('GetProfileReviews', Q_REVIEWS, { id: myId, page: 1, first: 20 });
+        const list = d.userById && d.userById.reviews && d.userById.reviews.data;
+        if (!Array.isArray(list)) throw new Error('the review list is missing');
+        const fresh = list.filter(r => !tried.has(r.id));
+        if (!fresh.length) break;
+        await Promise.all(fresh.map(r => limit(async () => {
+          if (taskTimeUp()) return;
+          tried.add(r.id);
+          try {
+            const res = await gql('ProfileDeleteUserReview', Q_DELETE_REVIEW, { id: Number(r.id) });
+            if (res.deleteUserReview === true) deleted++; else failed++;
+          } catch (e) {
+            failed++;
+            firstError = firstError || String(e.message).slice(0, 160);
+          }
+        })));
+        if (failed >= 5 && deleted === 0) break;
+      }
+      log(`🧹 Reviews: deleted ${deleted} | failed ${failed}` + (taskTimeUp() ? ' | time limit, the rest next run' : ''));
+      if (firstError) log(`⚠️ Reviews: first error: ${firstError}`);
+    }
+
+    if (blockList.length) {
+      try { await runBlock(); } catch (e) { log(`❌ Block stopped: ${e.message}`); }
+    }
+    if (deleteReviews) {
+      try { await runDeleteReviews(); } catch (e) { log(`❌ Reviews stopped: ${e.message}`); }
+    }
+
+    if (!doLikes) return;   // NEW: likes are for the International main only
+    t0 = Date.now();        // NEW: the likes get their full time limit
 
     // one safe like. Returns true only if a NEW like was made.
     async function likeOnce(postId) {
       const key = String(postId);
       if (likedIds.has(key)) return false;
-      likedIds.add(key);   // NEW: claimed before sending, so nothing else can send it too
+      likedIds.add(key);   // claimed before sending, so nothing else can send it too
       return limit(async () => {
         if (stop()) return false;
         try {
@@ -172,7 +272,7 @@ module.exports = async function runLG(page) {
         if (!fresh.length) { doneLadies.add(lady); return; }   // no more posts
         fresh.forEach(p => seenHere.add(String(p.id)));
 
-        // NEW: the unliked ones on this page are liked together
+        // the unliked ones on this page are liked together
         const picks = fresh
           .filter(p => Array.isArray(p.myReactions) && p.myReactions.length === 0 && !likedIds.has(String(p.id)))
           .slice(0, PROFILE_LIKES_PER_VISIT - got);
@@ -211,7 +311,7 @@ module.exports = async function runLG(page) {
         if (Number(u.id) === myId || u.isBlocked) continue;
         if (skipSet.has(Number(u.id)) || skipLadySet.has(`${u.game_id}:${u.lady_id}`)) continue;
 
-        // NEW: runs in the background while the feed carries on
+        // runs in the background while the feed carries on
         tasks.push((async () => {
           if (!await likeOnce(c.id)) return;
           stats.liked++;
@@ -231,7 +331,10 @@ module.exports = async function runLG(page) {
     stoppedBy = stoppedBy || e.message;
   }
 
-  await Promise.all(tasks);   // NEW: wait for the background work to finish
+  await Promise.all(tasks);   // wait for the background work to finish
+
+  // NEW: non-main accounts have no likes summary, only an error if there was one
+  if (!doLikes) { if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`); return; }
 
   // ---------- SUMMARY ----------
   const secs = Math.round((Date.now() - t0) / 1000);
