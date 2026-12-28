@@ -17,7 +17,8 @@
 //   Drawn ITEM zone whose target items are all owned -> exit at once, no extension.
 //   Drawn zone on your list (plain, or item zone with a missing target) -> buy +4h (10 emeralds),
 //   play with strategy A / B. An item target never changes HOW a zone is played.
-//   A zone we are already inside is always continued (the check is only for a fresh entry).
+//   🆕 ITEM zone: once every target item is owned, stop clicking and LEAVE the zone.
+//   🆕 A PLAIN zone we are already inside is continued until it is full or time is over.
 // Clicks: only when emerald tries are above 0. A diamond click is never sent.
 // A plain zone is done when owned = total. An item zone is done when its target items are owned.
 // Finished: all listed zones done -> flashback deactivated (live only logged).
@@ -30,8 +31,8 @@
 //   Order: 1) a pile with ONE position is finished  2) a sure star  3) test if two piles are one item
 //   4) the square used by the biggest share of a pile's positions.
 //   Strategy B starts only when no stray stars remain (or all piles are stuck).
-//   🆕 In B, a single-star item is hunted on a RANDOM closed square (not top-left first).
-// 🆕 Every run that stays inside a zone logs the zone name and the time left.
+//   In B, a single-star item is hunted on a RANDOM closed square (not top-left first).
+// Every run that stays inside a zone logs the zone name and the time left.
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -419,7 +420,7 @@ module.exports = async function runFMagEvent(page) {
   // 🎮 PLAY ONE ZONE (we are inside it)
   // ==============================================================
 
-  async function playZone(eventId, entry, ev, isPriorityOne) {
+  async function playZone(eventId, entry, ev, isPriorityOne, targets) {   // 🆕 targets
 
     const z = ev.zone_info;
     const zoneId = Number(z.id);
@@ -462,6 +463,9 @@ module.exports = async function runFMagEvent(page) {
       }
       if (s && s.length) shapes[it.fig] = s; else console.log(`⚠️ Unknown shape for figure ${it.fig}. It is ignored.`);
     });
+
+    // true once every target item of this zone is owned (always false for a plain zone)   // 🆕
+    const goalDone = () => !!targets && targets.every(id => items.some(i => Number(i.id) === id && i.owned));   // 🆕
 
     const startStats = await getStats();
     let emeralds = startStats.emeralds, credits = startStats.credits;
@@ -651,13 +655,13 @@ module.exports = async function runFMagEvent(page) {
       const order = figs.slice().sort((a, b) => arm(shapes[b]) - arm(shapes[a]) || shapes[b].length - shapes[a].length);   // strategy B
       for (const f of order) {
         const pl = placements(shapes[f]); if (!pl.length) continue;
-        if (shapes[f].length === 1) {                                                                   // 🆕
-          const cands = pl.map(p => p[0]).filter(i => closed(Math.floor(i / Cn), i % Cn));              // 🆕
-          if (cands.length) {                                                                           // 🆕
-            const idx = cands[Math.floor(Math.random() * cands.length)];                                // 🆕
-            return { strategy: 'B', idx, note: `target figure ${f} arm 1, random single, ${cands.length} closed squares` };   // 🆕
-          }                                                                                             // 🆕
-        }                                                                                               // 🆕
+        if (shapes[f].length === 1) {
+          const cands = pl.map(p => p[0]).filter(i => closed(Math.floor(i / Cn), i % Cn));
+          if (cands.length) {
+            const idx = cands[Math.floor(Math.random() * cands.length)];
+            return { strategy: 'B', idx, note: `target figure ${f} arm 1, random single, ${cands.length} closed squares` };
+          }
+        }
         let unc = pl.slice(); const picks = []; let firstScore = 0;
         while (unc.length) {
           const cnt = new Map(); unc.forEach(p => p.forEach(i => cnt.set(i, (cnt.get(i) || 0) + 1)));
@@ -706,6 +710,7 @@ module.exports = async function runFMagEvent(page) {
     // ---- free boosters: only in the priority-1 zone, only on an untouched board
     if (isPriorityOne && openCount() === 0) {
       for (const kind of [9, 5]) {
+        if (goalDone()) break;   // 🆕
         if (!(boosters[kind] > 0)) continue;
         const sp = boosterSpot(kind); if (!sp) continue;
         const res = await doClick(sp.r, sp.c, kind); if (!res) break;
@@ -717,6 +722,7 @@ module.exports = async function runFMagEvent(page) {
     // ---- clicks: ONLY while emerald tries are above 0
     let clicks = 0, drops = 0;
     while (!zoneClosed && clicks < MAX_CLICKS_PER_RUN) {
+      if (goalDone()) break;   // 🆕
       if (!items.some(i => !i.owned)) { console.log('✅ Every item is collected.'); break; }
       if (!(tries > 0)) { console.log(`⏹️ No emerald tries left. Staying in the zone, next run continues. Clicks this run: ${clicks}.`); break; }
       if (emeralds < 3) { console.log(`⏹️ Only ${emeralds} emeralds. Stopping.`); break; }
@@ -733,12 +739,19 @@ module.exports = async function runFMagEvent(page) {
     if (!zoneClosed && grid) console.log(`Board now (. closed, + open empty, P stray, S found):\n${boardText()}`);
     console.log(`📊 Zone run: clicks ${clicks}, drops ${drops}, items owned ${items.filter(i => i.owned).length}/${items.length}${zoneClosed ? ' | zone finished' : ''}`);
 
-    // ---- time left (only while we are still inside the zone)                                        // 🆕
-    const minsLeft = Math.floor((deadline - Date.now() / 1000) / 60);                                   // 🆕
-    if (!zoneClosed && items.some(i => !i.owned) && minsLeft > 0) {                                     // 🆕
-      const hrs = Math.floor(minsLeft / 60);                                                            // 🆕
-      console.log(`⏳ In zone: ${z.name} | time left ${hrs ? hrs + 'h ' : ''}${minsLeft % 60}m`);       // 🆕
+    // ---- item goal reached: leave the zone                                                          // 🆕
+    if (!zoneClosed && goalDone()) {                                                                    // 🆕
+      console.log(`🎯 Item goal done (${targets.join(',')}). No more clicks, leaving the zone.`);       // 🆕
+      await exitZone(eventId, zoneId);                                                                  // 🆕
+      return;                                                                                           // 🆕
     }                                                                                                   // 🆕
+
+    // ---- time left (only while we are still inside the zone)
+    const minsLeft = Math.floor((deadline - Date.now() / 1000) / 60);
+    if (!zoneClosed && items.some(i => !i.owned) && minsLeft > 0) {
+      const hrs = Math.floor(minsLeft / 60);
+      console.log(`⏳ In zone: ${z.name} | time left ${hrs ? hrs + 'h ' : ''}${minsLeft % 60}m`);
+    }
   }
 
   // ==============================================================
@@ -819,15 +832,25 @@ module.exports = async function runFMagEvent(page) {
     const insideW = insideId !== null ? wantedOf(insideId) : null;
     const insideOpen = !!insideW && zoneIsOpen(ev.zones_info, insideW);
 
+    // inside an item zone whose goal is already done: leave without clicking        // 🆕
+    if (insideOpen && insideW.items && missingOf(ev.zones_info, insideW).length === 0) {   // 🆕
+      console.log(`🎯 Inside zone ${insideId}, but its item goal is already done. Leaving it.`);   // 🆕
+      await exitZone(eventId, insideId);                                              // 🆕
+      ev = await readState(eventId);                                                  // 🆕
+      if (pendingOf(ev).length === 0) await finishEvent(eventId, ev);                 // 🆕
+      else await maybeNothingMoreToGet(eventId, ev, allowDeact);                      // 🆕
+      return;                                                                         // 🆕
+    }                                                                                 // 🆕
+
     const pending = pendingOf(ev);
-    // a visit already started is never cut short, so only finish when we are not inside an open listed zone
+    // only finish when we are not inside an open listed zone
     if (pending.length === 0 && !insideOpen) { await finishEvent(eventId, ev); return; }
 
     // ---- already inside a zone?
     if (insideId !== null) {
       if (insideOpen) {
         console.log(`📍 Already inside a listed zone (${insideId}). Continuing there.`);
-        await playZone(eventId, entry, ev, insideId === priorityOneId);
+        await playZone(eventId, entry, ev, insideId === priorityOneId, insideW.items);   // 🆕
       } else {
         console.log(`ℹ️ Inside zone ${insideId}, which is finished or not on your list. Leaving it.`);
         await exitZone(eventId, insideId);
@@ -867,9 +890,9 @@ module.exports = async function runFMagEvent(page) {
         return;
       }
 
-      if (dw.items) console.log(`🎯 Item zone: target item(s) still missing: ${missingOf(ev.zones_info, dw).join(',')}. Playing it like any other zone.`);
+      if (dw.items) console.log(`🎯 Item zone: target item(s) still missing: ${missingOf(ev.zones_info, dw).join(',')}. Will leave once they are collected.`);   // 🆕
       ev = await readState(eventId);
-      await playZone(eventId, entry, ev, drawn === priorityOneId);
+      await playZone(eventId, entry, ev, drawn === priorityOneId, dw.items);   // 🆕
     }
 
     // ---- after playing: is everything on your list done?
