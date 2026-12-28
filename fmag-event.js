@@ -30,6 +30,8 @@
 //   Order: 1) a pile with ONE position is finished  2) a sure star  3) test if two piles are one item
 //   4) the square used by the biggest share of a pile's positions.
 //   Strategy B starts only when no stray stars remain (or all piles are stuck).
+//   🆕 In B, a single-star item is hunted on a RANDOM closed square (not top-left first).
+// 🆕 Every run that stays inside a zone logs the zone name and the time left.
 // Server: process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
@@ -649,6 +651,13 @@ module.exports = async function runFMagEvent(page) {
       const order = figs.slice().sort((a, b) => arm(shapes[b]) - arm(shapes[a]) || shapes[b].length - shapes[a].length);   // strategy B
       for (const f of order) {
         const pl = placements(shapes[f]); if (!pl.length) continue;
+        if (shapes[f].length === 1) {                                                                   // 🆕
+          const cands = pl.map(p => p[0]).filter(i => closed(Math.floor(i / Cn), i % Cn));              // 🆕
+          if (cands.length) {                                                                           // 🆕
+            const idx = cands[Math.floor(Math.random() * cands.length)];                                // 🆕
+            return { strategy: 'B', idx, note: `target figure ${f} arm 1, random single, ${cands.length} closed squares` };   // 🆕
+          }                                                                                             // 🆕
+        }                                                                                               // 🆕
         let unc = pl.slice(); const picks = []; let firstScore = 0;
         while (unc.length) {
           const cnt = new Map(); unc.forEach(p => p.forEach(i => cnt.set(i, (cnt.get(i) || 0) + 1)));
@@ -723,6 +732,13 @@ module.exports = async function runFMagEvent(page) {
 
     if (!zoneClosed && grid) console.log(`Board now (. closed, + open empty, P stray, S found):\n${boardText()}`);
     console.log(`📊 Zone run: clicks ${clicks}, drops ${drops}, items owned ${items.filter(i => i.owned).length}/${items.length}${zoneClosed ? ' | zone finished' : ''}`);
+
+    // ---- time left (only while we are still inside the zone)                                        // 🆕
+    const minsLeft = Math.floor((deadline - Date.now() / 1000) / 60);                                   // 🆕
+    if (!zoneClosed && items.some(i => !i.owned) && minsLeft > 0) {                                     // 🆕
+      const hrs = Math.floor(minsLeft / 60);                                                            // 🆕
+      console.log(`⏳ In zone: ${z.name} | time left ${hrs ? hrs + 'h ' : ''}${minsLeft % 60}m`);       // 🆕
+    }                                                                                                   // 🆕
   }
 
   // ==============================================================
