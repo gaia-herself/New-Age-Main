@@ -18,6 +18,8 @@
 //   already active, no row (or B1 off) -> final-reward ranking
 //   slot empty -> only when rows exist: activate the first free event of your rows (priority order)
 //                 that still has an unfinished listed zone. Events with no row are never activated.
+//   NEW: a flashback is activated only from 1:00 up to 3:30 AM IST (summer and winter). Outside that
+//   time the slot stays empty. This gives the most free zone entries.
 //   "nothing more to get" check and the second pass (after a deactivation) are kept.
 //   A zone that is already active is always continued.
 // Zone numbers = positions in the game's zone list (1 = first).
@@ -36,6 +38,8 @@ module.exports = async function runTeleportEvent(page) {
   const MAX_PRIORITY_ATTEMPTS = 5;
   const DEACTIVATE_MARGIN_SECONDS = 300;   // nothing-more-to-get margin (5 minutes)
   const MIN_EMERALDS_PER_CLICK = 3;        // NEW: a click needs at least this many emeralds left
+  const ACTIVATE_FROM_IST = 1 * 60;        // NEW: 1:00 AM IST (in minutes after midnight)
+  const ACTIVATE_UNTIL_IST = 3 * 60 + 30;  // NEW: 3:30 AM IST (not included)
 
   // Priority order of final reward types (best first). Anything not listed ranks last.
   const FINAL_PRIORITY = [
@@ -47,6 +51,23 @@ module.exports = async function runTeleportEvent(page) {
     'boyfriend_clothes',
     'boyfriend_appearance'
   ];
+
+
+  // ==============================================================
+  // 🕐 NEW: ACTIVATION TIME WINDOW (IST = UTC + 5:30, all year)
+  // ==============================================================
+
+  function istNow() {
+    const d = new Date(Date.now() + 330 * 60 * 1000);
+    const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
+    const text = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    return { minutes, text };
+  }
+
+  function inActivationWindow() {
+    const { minutes } = istNow();
+    return minutes >= ACTIVATE_FROM_IST && minutes < ACTIVATE_UNTIL_IST;
+  }
 
 
   // ==============================================================
@@ -1110,6 +1131,12 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
       return null;
     }
 
+    // NEW: activate only inside the time window
+    if (!inActivationWindow()) {
+      console.log(`⏸️ It is ${istNow().text} IST. Teleport flashbacks are activated only from 01:00 to 03:30 IST. Waiting, the slot stays free.`);
+      return null;
+    }
+
     let allEvents;
 
     try {
@@ -1221,6 +1248,12 @@ fragment EventsTotalRewardsCount on EventRewardsTotalCount {
     let lastStatus;
 
     for (const cand of candidates) {
+
+      // NEW: check the time again just before the activation request
+      if (!inActivationWindow()) {
+        console.log(`⏸️ It is ${istNow().text} IST, the activation window has closed. Waiting for the next one.`);
+        return null;
+      }
 
       console.log(`🎯 Activating Teleport event: ${cand.title} (ID ${cand.id}) | reason: ${cand.why}`);
 
