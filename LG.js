@@ -6,10 +6,11 @@
 //   - delete every review on this account
 //   - International only takes part in these when D1 "Include INT" is ticked
 //   - "Likes on" (D2) switches the likes below on or off. Block and reviews work either way.
+//   - "Old posts to like" (F2): how many of her older posts to like. 0 = none. Empty = 5.
 // LIKES (International main account only):
 // 1) takes posts from the discovery feed and likes each one not liked yet
-// 2) only when that like is NEW, opens her profile and likes 5 more posts not liked yet
-// 3) the same lady with another newly liked feed post gets 5 more
+// 2) only when that like is NEW, opens her profile and likes F2 more posts not liked yet
+// 3) the same lady with another newly liked feed post gets F2 more
 // Runs many requests at once (PARALLEL).
 // Likes stop at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
 // No comments, no follows, no unfollows.
@@ -21,7 +22,7 @@ module.exports = async function runLG(page) {
   const PARALLEL = 8;                // likes / profile reads running at once. 1 = one at a time.
   const MAX_RUN_SECONDS = 180;       // stop the likes after this many seconds. 0 = no time limit.
   const MAX_POSTS = 500;             // feed posts to look at per run
-  const PROFILE_LIKES_PER_VISIT = 5; // new likes on her profile each visit. 0 = off.
+  let PROFILE_LIKES_PER_VISIT = 5;   // CHANGED (old posts): default only, the sheet (F2) overrides it
   const FEED_BATCH = 5;              // posts per feed request
   const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
   const TASK_MAX_SECONDS = 120;      // time limit for block + reviews. The rest waits for the next run.
@@ -45,7 +46,7 @@ module.exports = async function runLG(page) {
   let blockList = [];
   let deleteReviews = false;
   let includeInt = false;
-  let likesOn = true;   // NEW: likes run unless the sheet clearly says off
+  let likesOn = true;   // likes run unless the sheet clearly says off
   const rawTasks = String(process.env.TASKS_CONFIG || '').trim();
   if (rawTasks) {
     try {
@@ -53,7 +54,8 @@ module.exports = async function runLG(page) {
       if (Array.isArray(cfg.block)) blockList = [...new Set(cfg.block.map(x => String(x).trim()).filter(Boolean))];
       deleteReviews = cfg.delete_reviews === true;
       includeInt = cfg.include_int === true;
-      likesOn = cfg.likes !== false;   // NEW
+      likesOn = cfg.likes !== false;
+      if (Number.isInteger(cfg.profile_likes) && cfg.profile_likes >= 0) PROFILE_LIKES_PER_VISIT = cfg.profile_likes;   // NEW (old posts)
     } catch (e) {
       log(`❌ TASKS_CONFIG is not valid (${e.message}). No block or review tasks this run.`);
     }
@@ -67,7 +69,7 @@ module.exports = async function runLG(page) {
   const hasTasks = blockList.length > 0 || deleteReviews;
 
   if (BASE !== DEFAULT_BASE && !hasTasks) { log('📸 Ladygram: not the International server. Skipping.'); return; }
-  if (!likesOn && !hasTasks) { log('⏸️ Ladygram: likes are switched off and there is nothing else to do. Skipping.'); return; }   // NEW
+  if (!likesOn && !hasTasks) { log('⏸️ Ladygram: likes are switched off and there is nothing else to do. Skipping.'); return; }
 
   let doLikes = false;
   const stats = { scanned: 0, liked: 0, profileLiked: 0, alreadyLiked: 0 };
@@ -108,9 +110,9 @@ module.exports = async function runLG(page) {
     await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
     const ladyId = await page.evaluate(() => (typeof LADY_ID !== 'undefined' ? String(LADY_ID) : null));
-    const isMain = BASE === DEFAULT_BASE && ladyId === MAIN_LADY_ID;   // NEW
-    doLikes = isMain && likesOn;                                       // CHANGED (likes switch)
-    if (isMain && !likesOn) log('⏸️ Ladygram: likes are switched off.');   // NEW
+    const isMain = BASE === DEFAULT_BASE && ladyId === MAIN_LADY_ID;
+    doLikes = isMain && likesOn;
+    if (isMain && !likesOn) log('⏸️ Ladygram: likes are switched off.');
     if (!doLikes && !hasTasks) { log(`📸 Ladygram: not the International main account (Lady ID ${ladyId}). Skipping.`); return; }
 
     // use the Ladygram address this server's own page gives
@@ -256,7 +258,7 @@ module.exports = async function runLG(page) {
       });
     }
 
-    // like up to 5 posts on her profile that are not liked yet, going back page by page
+    // like her older posts that are not liked yet, going back page by page
     async function likeProfile(u) {
       const lady = String(u.id);
       if (PROFILE_LIKES_PER_VISIT <= 0 || profileFails >= 3 || doneLadies.has(lady)) return;
