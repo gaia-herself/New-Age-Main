@@ -12,6 +12,8 @@
 //   live banner / active flashback -> play it
 //   no banner, another flashback in the slot -> skip
 //   no banner, slot empty -> activate (free only), then play
+//   NEW: a flashback is activated only from 1:00 up to 3:30 AM IST (summer and winter). Outside that
+//   time the slot stays empty. Live and already active events are played at any time.
 // Entering: only when next_free_game_time is 0 (never a paid entry).
 //   Drawn zone not on your list -> exit at once.
 //   Drawn ITEM zone whose target items are all owned -> exit at once, no extension.
@@ -44,8 +46,26 @@ module.exports = async function runFMagEvent(page) {
   const MARGIN_SECONDS = 300;      // nothing-more-to-get margin (5 minutes)
   const MIN_EMERALDS_EXTEND = 10;
   const MAX_CLICKS_PER_RUN = 40;
+  const ACTIVATE_FROM_IST = 1 * 60;        // NEW: 1:00 AM IST (in minutes after midnight)
+  const ACTIVATE_UNTIL_IST = 3 * 60 + 30;  // NEW: 3:30 AM IST (not included)
 
   let deactivatedSomething = false;
+
+  // ==============================================================
+  // 🕐 NEW: ACTIVATION TIME WINDOW (IST = UTC + 5:30, all year)
+  // ==============================================================
+
+  function istNow() {
+    const d = new Date(Date.now() + 330 * 60 * 1000);
+    const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
+    const text = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    return { minutes, text };
+  }
+
+  function inActivationWindow() {
+    const { minutes } = istNow();
+    return minutes >= ACTIVATE_FROM_IST && minutes < ACTIVATE_UNTIL_IST;
+  }
 
   // ==============================================================
   // 🧾 CONFIG
@@ -908,6 +928,13 @@ module.exports = async function runFMagEvent(page) {
 
   async function tryActivate(entry) {
     const eventId = entry.id;
+
+    // NEW: activate only inside the time window
+    if (!inActivationWindow()) {
+      console.log(`⏸️ It is ${istNow().text} IST. FMag flashbacks are activated only from 01:00 to 03:30 IST. Waiting, the slot stays free.`);
+      return false;
+    }
+
     const allEvents = await page.evaluate(async (base) => {
       const out = []; let offset = 0;
       for (let i = 0; i < 30; i++) {
@@ -952,6 +979,12 @@ module.exports = async function runFMagEvent(page) {
       }
     } catch (e) {
       console.log(`ℹ️ Pre-check failed (${e.message}). Continuing with the free check.`);
+    }
+
+    // NEW: check the time again just before the activation request
+    if (!inActivationWindow()) {
+      console.log(`⏸️ It is ${istNow().text} IST, the activation window has closed. Waiting for the next one.`);
+      return false;
     }
 
     const before = await getStats();
