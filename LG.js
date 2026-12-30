@@ -1,10 +1,11 @@
 // ================================================================
 // 📸 LG.js : Ladygram
 // ================================================================
-// NEW: TASKS (ALL servers), from the "Mini Controller" tab (env TASKS_CONFIG):
+// TASKS (ALL servers), from the "Mini Controller" tab (env TASKS_CONFIG):
 //   - block the listed Unique IDs (already blocked ones are skipped)
 //   - delete every review on this account
 //   - International only takes part in these when D1 "Include INT" is ticked
+//   - "Likes on" (D2) switches the likes below on or off. Block and reviews work either way.
 // LIKES (International main account only):
 // 1) takes posts from the discovery feed and likes each one not liked yet
 // 2) only when that like is NEW, opens her profile and likes 5 more posts not liked yet
@@ -23,7 +24,7 @@ module.exports = async function runLG(page) {
   const PROFILE_LIKES_PER_VISIT = 5; // new likes on her profile each visit. 0 = off.
   const FEED_BATCH = 5;              // posts per feed request
   const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
-  const TASK_MAX_SECONDS = 120;      // NEW: time limit for block + reviews. The rest waits for the next run.
+  const TASK_MAX_SECONDS = 120;      // time limit for block + reviews. The rest waits for the next run.
 
   // ---------- PEOPLE TO NEVER TOUCH (for likes) ----------
   const SKIP_IDS = [816, 2838, 3921, 355, 10737, 6767, 6765, 102, 906];   // Ladygram ids
@@ -40,10 +41,11 @@ module.exports = async function runLG(page) {
   const safe = s => String(s).replace(/\[/g, '(').replace(/\]/g, ')');
   const log = s => console.log(safe(s));
 
-  // NEW: what the Mini Controller tab asked for
+  // what the Mini Controller tab asked for
   let blockList = [];
   let deleteReviews = false;
   let includeInt = false;
+  let likesOn = true;   // NEW: likes run unless the sheet clearly says off
   const rawTasks = String(process.env.TASKS_CONFIG || '').trim();
   if (rawTasks) {
     try {
@@ -51,21 +53,23 @@ module.exports = async function runLG(page) {
       if (Array.isArray(cfg.block)) blockList = [...new Set(cfg.block.map(x => String(x).trim()).filter(Boolean))];
       deleteReviews = cfg.delete_reviews === true;
       includeInt = cfg.include_int === true;
+      likesOn = cfg.likes !== false;   // NEW
     } catch (e) {
       log(`❌ TASKS_CONFIG is not valid (${e.message}). No block or review tasks this run.`);
     }
   }
-  // NEW: International is left out of the tasks unless it is ticked
+  // International is left out of the tasks unless it is ticked
   if (BASE === DEFAULT_BASE && !includeInt && (blockList.length > 0 || deleteReviews)) {
     log('⏭️ Ladygram: International is left out of block and delete reviews (Include INT is not ticked).');
     blockList = [];
     deleteReviews = false;
   }
-  const hasTasks = blockList.length > 0 || deleteReviews;   // NEW
+  const hasTasks = blockList.length > 0 || deleteReviews;
 
-  if (BASE !== DEFAULT_BASE && !hasTasks) { log('📸 Ladygram: not the International server. Skipping.'); return; }   // CHANGED
+  if (BASE !== DEFAULT_BASE && !hasTasks) { log('📸 Ladygram: not the International server. Skipping.'); return; }
+  if (!likesOn && !hasTasks) { log('⏸️ Ladygram: likes are switched off and there is nothing else to do. Skipping.'); return; }   // NEW
 
-  let doLikes = false;   // NEW
+  let doLikes = false;
   const stats = { scanned: 0, liked: 0, profileLiked: 0, alreadyLiked: 0 };
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
@@ -80,7 +84,7 @@ module.exports = async function runLG(page) {
   let followersNow = null;
   let stoppedBy = '';
   let timedOut = false;
-  let t0 = Date.now();           // CHANGED: restarted when the likes begin
+  let t0 = Date.now();           // restarted when the likes begin
 
   // true when nothing more should be sent (time is up, or something went wrong)
   const stop = () => {
@@ -104,10 +108,12 @@ module.exports = async function runLG(page) {
     await page.goto(`${BASE}/guild.php`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
     const ladyId = await page.evaluate(() => (typeof LADY_ID !== 'undefined' ? String(LADY_ID) : null));
-    doLikes = BASE === DEFAULT_BASE && ladyId === MAIN_LADY_ID;   // NEW
-    if (!doLikes && !hasTasks) { log(`📸 Ladygram: not the International main account (Lady ID ${ladyId}). Skipping.`); return; }   // CHANGED
+    const isMain = BASE === DEFAULT_BASE && ladyId === MAIN_LADY_ID;   // NEW
+    doLikes = isMain && likesOn;                                       // CHANGED (likes switch)
+    if (isMain && !likesOn) log('⏸️ Ladygram: likes are switched off.');   // NEW
+    if (!doLikes && !hasTasks) { log(`📸 Ladygram: not the International main account (Lady ID ${ladyId}). Skipping.`); return; }
 
-    // NEW: use the Ladygram address this server's own page gives
+    // use the Ladygram address this server's own page gives
     const gramUrl = await page.evaluate(() => window.LADYGRAM_BACKEND_URL || null) || GRAM_URL;
 
     // ---------- token ----------
@@ -143,7 +149,7 @@ module.exports = async function runLG(page) {
           });
           return await r.text();
         } finally { clearTimeout(timer); }
-      }, { url: gramUrl, token, op, query, variables });   // CHANGED
+      }, { url: gramUrl, token, op, query, variables });
       let j;
       try { j = JSON.parse(text); } catch (e) { throw new Error(op + ': unreadable reply: ' + String(text).slice(0, 150)); }
       if (j.errors) throw new Error(op + ': ' + JSON.stringify(j.errors).slice(0, 250));
@@ -155,14 +161,13 @@ module.exports = async function runLG(page) {
     const Q_FEED = 'query GetDiscoveryFeed($count: Int, $cacheIndex: Int) { me { id feedDiscovery(count: $count, cacheIndex: $cacheIndex) { id type content { ... on Post { id user { id game_id lady_id lady_name lady_level isFollowedByMe isBlocked } contents { type body } myReactions { id type } } } } } }';
     const Q_PROFILE_POSTS = 'query GetProfilePosts($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id posts(page: $page, first: $first) { data { id myReactions { id type } contents(types: [1, 2]) { id type body } } } } }';
     const Q_LIKE = 'mutation LikePost($id: Int!) { likePost(id: $id) { reactions_count myReactions { id type } } }';
-    // NEW
     const Q_SEARCH = 'query GetSearchLadies($ladyName: String!) { lady(lady_name: $ladyName) { id game_id lady_name lady_level } }';
     const Q_BLOCKED = 'query GetProfile($id: Int!) { userById(id: $id) { id isBlocked } }';
     const Q_BLOCK = 'mutation BlockUser($id: Int!) { blockUser(id: $id) { id } }';
     const Q_REVIEWS = 'query GetProfileReviews($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id reviews(page: $page, first: $first) { data { id } } } }';
     const Q_DELETE_REVIEW = 'mutation ProfileDeleteUserReview($id: Int!) { deleteUserReview(id: $id) }';
 
-    // ---------- NEW: BLOCK + DELETE REVIEWS (all servers) ----------
+    // ---------- BLOCK + DELETE REVIEWS (all servers) ----------
     const taskStart = Date.now();
     const taskTimeUp = () => Date.now() - taskStart >= TASK_MAX_SECONDS * 1000;
 
@@ -228,8 +233,8 @@ module.exports = async function runLG(page) {
       try { await runDeleteReviews(); } catch (e) { log(`❌ Reviews stopped: ${e.message}`); }
     }
 
-    if (!doLikes) return;   // NEW: likes are for the International main only
-    t0 = Date.now();        // NEW: the likes get their full time limit
+    if (!doLikes) return;   // likes are for the International main only, and only when switched on
+    t0 = Date.now();        // the likes get their full time limit
 
     // one safe like. Returns true only if a NEW like was made.
     async function likeOnce(postId) {
@@ -342,7 +347,7 @@ module.exports = async function runLG(page) {
 
   await Promise.all(tasks);   // wait for the background work to finish
 
-  // NEW: non-main accounts have no likes summary, only an error if there was one
+  // no likes this run: no likes summary, only an error if there was one
   if (!doLikes) { if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`); return; }
 
   // ---------- SUMMARY ----------
