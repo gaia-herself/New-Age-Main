@@ -9,14 +9,16 @@
 // 5) Guild show         (1 read, join the first open spot if cooldown is over)
 // 6) Apartment income   (1 blind request)
 // 7) Daily wheel        (free spins only)
-// 8) Buy FP             (505 FP for 45,450 $, only if 50,000 $ stays)
+// 8) Buy windows        (furniture item 726, up to 2 carts of 100, only if 50,000 $ stays)   // CHANGED
+//    (Buy FP is commented out below, kept in case we go back to it)                          // NEW
 // 9) Stats & achievements
 //
 // Everything after task 1 runs from the same guild page. One request at a time,
-// no retries of any action. Each task has its own error catch: the others still run,
+// no retries of any action (window adds are sent 10 at a time).                              // CHANGED
+// Each task has its own error catch: the others still run,
 // and the group reports "failed" at the end with the names.
 // This file loads no other files.
-// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).   // NEW
+// Server: the game address comes from process.env.LP_BASE (set by mspc.js after login).
 // ================================================================
 
 module.exports = async function runSmallTasks(page) {
@@ -30,17 +32,24 @@ module.exports = async function runSmallTasks(page) {
     guildShow: true,
     apartment: true,
     dailyWheel: true,
-    buyFP: true,
+    // buyFP: true,          // CHANGED: commented out
+    buyWindows: true,        // NEW
     statsAndAchievements: true
   };
 
   // ---------------- SETTINGS ----------------
-  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';   // CHANGED: this account's server
+  const BASE = process.env.LP_BASE || 'https://v3.g.ladypopular.com';
   const GUILD_URL = `${BASE}/guild.php`;
   const SHOW_COOLDOWN_MIN = 120;
   const RESERVE_DOLLARS = 50000;   // dollars never go below this
-  const FP_AMOUNT = 505;           // FP bought per run
-  const FP_PRICE = 45450;          // its price in dollars
+  // const FP_AMOUNT = 505;        // FP bought per run          // CHANGED: commented out
+  // const FP_PRICE = 45450;       // its price in dollars       // CHANGED: commented out
+  const WINDOW_ID = 726;           // NEW: furniture window, 260 $ for 3 FP
+  const WINDOW_PRICE = 260;        // NEW
+  const CARTS_PER_RUN = 2;         // NEW
+  const WAVE_SIZE = 10;            // NEW: adds sent at the same time
+  const WAVES = 10;                // NEW: 10 waves = 100 windows
+  const CART_COST = WINDOW_PRICE * WAVE_SIZE * WAVES;   // NEW: 26,000 $
   const LINE = '· · · · · · · · · · · · · · · · · · · ·';
 
   let pageReady = false;           // true once a game page is open
@@ -487,7 +496,7 @@ module.exports = async function runSmallTasks(page) {
 
 
   // ==============================================================
-  // 8️⃣ BUY FASHION POINTS
+  // 💵 BALANCES (used by the window buying)
   // ==============================================================
 
   async function readBalances() {
@@ -548,6 +557,12 @@ module.exports = async function runSmallTasks(page) {
     return b;
   }
 
+
+  // ==============================================================
+  // 8️⃣ BUY FASHION POINTS  (COMMENTED OUT, kept in case we go back)   // CHANGED
+  // ==============================================================
+
+  /*
   async function buyFP() {
 
     const before = await readBalances();
@@ -574,6 +589,119 @@ module.exports = async function runSmallTasks(page) {
     }
 
     console.log(`✅ Bought ${FP_AMOUNT} FP | dollars ${after.dollars} | FP ${after.fp}`);
+
+  }
+  */
+
+
+  // ==============================================================
+  // 8️⃣ BUY WINDOWS (furniture 726), up to 2 carts                     // NEW
+  // ==============================================================
+
+  async function readCart() {
+
+    const j = await requestJson('POST', '/ajax/mall/mall.php', {
+      action: 'loadMallContent', mallType: '3', nextLevelItems: 'false', categoryId: '19'
+    });
+
+    if (!j || typeof j.cartData !== 'string') throw new Error('could not read the cart');
+
+    const cart = await page.evaluate((html) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const get = q => {
+        const el = doc.querySelector(q);
+        if (!el) return null;
+        return Number(el.textContent.replace(/\D/g, ''));
+      };
+      return {
+        count: get('.itemsCount'),
+        dollars: get('#cartTotalDollars'),
+        emeralds: get('#cartTotalEmeralds'),
+        diamonds: get('#cartTotalCredits')
+      };
+    }, j.cartData);
+
+    if (Object.values(cart).some(v => v === null)) throw new Error('could not read the cart totals');
+
+    return cart;
+
+  }
+
+  async function addOneWindow() {
+    try {
+      const r = await requestJson('POST', '/ajax/mall/cart.php', {
+        action: 'addToCart', mallType: '3', itemId: String(WINDOW_ID), itemCategoryId: '19',
+        itemCollectionId: '19', itemColor: '1', pageNum: '1', collectionsPage: 'false',
+        orderBy: 'id', orderType: 'desc'
+      });
+      return !!(r && r.status === 1);
+    } catch (e) {
+      return false;   // a rejected add (503) costs nothing and is not retried
+    }
+  }
+
+  async function buyWindows() {
+
+    for (let n = 1; n <= CARTS_PER_RUN; n++) {
+
+      const before = await readBalances();
+      const needed = RESERVE_DOLLARS + CART_COST;
+
+      if (before.dollars < needed) {
+        console.log(`🛡️ Windows cart ${n}: dollars ${before.dollars}, need ${needed}. Nothing bought.`);
+        return;
+      }
+
+      const start = await readCart();
+
+      if (start.count || start.dollars || start.emeralds || start.diamonds) {
+        throw new Error(`the cart is not empty (${start.count} items, ${start.dollars} $). Nothing bought, empty it by hand`);
+      }
+
+      console.log(`🛒 Windows cart ${n}: dollars ${before.dollars} | FP ${before.fp}. Adding ${WAVE_SIZE * WAVES}, ${WAVE_SIZE} at a time.`);
+
+      let ok = 0;
+
+      for (let w = 0; w < WAVES; w++) {
+        const replies = await Promise.all(Array.from({ length: WAVE_SIZE }, () => addOneWindow()));
+        const good = replies.filter(Boolean).length;
+        ok += good;
+        if (!good) {
+          console.log('⚠️ A whole wave was rejected. Not sending more.');
+          break;
+        }
+      }
+
+      const cart = await readCart();
+
+      console.log(`📦 Cart ${n}: ${ok} ok replies | in cart ${cart.count} | total ${cart.dollars} $`);
+
+      if (!cart.dollars) {
+        console.log('⚠️ Nothing landed in the cart. Stopping.');
+        return;
+      }
+
+      if (cart.emeralds || cart.diamonds || cart.dollars % WINDOW_PRICE || cart.dollars > CART_COST) {
+        throw new Error(`the cart total looks wrong (${cart.dollars} $, ${cart.emeralds} emeralds, ${cart.diamonds} diamonds). Not buying`);
+      }
+
+      const res = await requestJson('POST', '/ajax/mall/cart.php', { action: 'checkoutCart', collectionsPage: 'false' });
+
+      if (!res || res.status !== 1) {
+        throw new Error(`checkout failed (status ${res && res.status}${res && res.message ? ', ' + res.message : ''})`);
+      }
+
+      const after = await readBalances();
+
+      if (after.diamonds < before.diamonds) throw new Error(`DIAMONDS WENT DOWN (${before.diamonds} -> ${after.diamonds})`);
+      if (after.emeralds < before.emeralds) throw new Error(`Emeralds went down (${before.emeralds} -> ${after.emeralds})`);
+      if (before.dollars - after.dollars !== cart.dollars) {
+        throw new Error(`the purchase did not match (spent ${before.dollars - after.dollars}, cart was ${cart.dollars})`);
+      }
+
+      console.log(`✅ Cart ${n} bought: ${cart.dollars / WINDOW_PRICE} windows | FP +${after.fp - before.fp} | dollars ${after.dollars}`);
+
+    }
 
   }
 
@@ -793,7 +921,8 @@ module.exports = async function runSmallTasks(page) {
     { key: 'guildShow', name: 'Guild Show', fn: guildShow },
     { key: 'apartment', name: 'Apartment Income', fn: apartment },
     { key: 'dailyWheel', name: 'Daily Wheel', fn: dailyWheel },
-    { key: 'buyFP', name: 'Buy FP', fn: buyFP },
+    // { key: 'buyFP', name: 'Buy FP', fn: buyFP },                  // CHANGED: commented out
+    { key: 'buyWindows', name: 'Buy Windows', fn: buyWindows },      // NEW
     { key: 'statsAndAchievements', name: 'Stats and Achievements', fn: statsAndAchievements }
   ];
 
