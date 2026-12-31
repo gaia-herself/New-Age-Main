@@ -13,7 +13,12 @@
 // 3) the same lady with another newly liked feed post gets F2 more
 // Runs many requests at once (PARALLEL).
 // Likes stop at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
-// No comments, no follows, no unfollows.
+// COMMENTS (NEW, only when the likes run), only for ladies whose feed post was just liked:
+//   - up to 3 post comments and 2 profile comments per run, all to different ladies
+//   - level 61+ first, any level gets what is left at the end
+//   - no profile comment if ours is among her 10 newest, or was written in the last 24 hours
+//   - the first failure of a kind stops that kind for the run. Likes carry on.
+// No follows, no unfollows.
 // ================================================================
 
 module.exports = async function runLG(page) {
@@ -22,12 +27,24 @@ module.exports = async function runLG(page) {
   const PARALLEL = 8;                // likes / profile reads running at once. 1 = one at a time.
   const MAX_RUN_SECONDS = 180;       // stop the likes after this many seconds. 0 = no time limit.
   const MAX_POSTS = 500;             // feed posts to look at per run
-  let PROFILE_LIKES_PER_VISIT = 5;   // CHANGED (old posts): default only, the sheet (F2) overrides it
+  let PROFILE_LIKES_PER_VISIT = 5;   // default only, the sheet (F2) overrides it
   const FEED_BATCH = 5;              // posts per feed request
   const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
   const TASK_MAX_SECONDS = 120;      // time limit for block + reviews. The rest waits for the next run.
 
-  // ---------- PEOPLE TO NEVER TOUCH (for likes) ----------
+  // ---------- COMMENT SETTINGS (NEW) ----------
+  const POST_COMMENTS_PER_RUN = 3;      // 0 = none
+  const PROFILE_COMMENTS_PER_RUN = 2;   // 0 = none
+  const PRIORITY_LEVEL = 61;            // ladies at this level or higher go first
+  const WALL_NEWEST = 10;               // skip her if our comment is among her newest this many
+  const WALL_HOURS = 24;                // skip her if we wrote on her profile within these hours
+  const COMMENTS = [
+    '🤍🤍🤍', '💖💖💖', '✨✨✨', '😍😍😍', '🌸✨🌸', '🦋🤍🦋', '💐💖💐', '🔥😍🔥', '💕🎀💕',
+    '🤍✨🤍✨', '😍😍💖💖', '✨👑✨👑', '🌷🤍🌷🤍', '🔥🔥😍😍', '🌹🌹❤️❤️', '🎀💕🎀💕',
+    '🤍🤍✨🤍🤍', '🌸🌷🌺🌷🌸', '😍🔥😍🔥😍', '🌹❤️🌹❤️🌹', '🎀🌸💕🌸🎀'
+  ];
+
+  // ---------- PEOPLE TO NEVER TOUCH (for likes and comments) ----------
   const SKIP_IDS = [816, 2838, 3921, 355, 10737, 6767, 6765, 102, 906];   // Ladygram ids
   const SKIP_LADIES = ['pl:472989', 'pl:231'];                            // 'server:ladyId'
 
@@ -55,7 +72,7 @@ module.exports = async function runLG(page) {
       deleteReviews = cfg.delete_reviews === true;
       includeInt = cfg.include_int === true;
       likesOn = cfg.likes !== false;
-      if (Number.isInteger(cfg.profile_likes) && cfg.profile_likes >= 0) PROFILE_LIKES_PER_VISIT = cfg.profile_likes;   // NEW (old posts)
+      if (Number.isInteger(cfg.profile_likes) && cfg.profile_likes >= 0) PROFILE_LIKES_PER_VISIT = cfg.profile_likes;
     } catch (e) {
       log(`❌ TASKS_CONFIG is not valid (${e.message}). No block or review tasks this run.`);
     }
@@ -88,6 +105,15 @@ module.exports = async function runLG(page) {
   let timedOut = false;
   let t0 = Date.now();           // restarted when the likes begin
 
+  // NEW: comment bookkeeping
+  const cm = { post: 0, postHigh: 0, prof: 0, profHigh: 0, skipNewest: 0, skipRecent: 0, skipUnread: 0 };
+  const claimed = new Set();     // one comment of any kind per lady per run
+  const others = [];             // below the priority level, for what is left at the end
+  let postStopped = false;
+  let profStopped = false;
+  let commentChain = Promise.resolve();   // comments go one at a time
+  let commentLeftovers = null;
+
   // true when nothing more should be sent (time is up, or something went wrong)
   const stop = () => {
     if (stoppedBy) return true;
@@ -114,6 +140,16 @@ module.exports = async function runLG(page) {
     doLikes = isMain && likesOn;
     if (isMain && !likesOn) log('⏸️ Ladygram: likes are switched off.');
     if (!doLikes && !hasTasks) { log(`📸 Ladygram: not the International main account (Lady ID ${ladyId}). Skipping.`); return; }
+
+    // NEW: the game's clock, used to tell how old a profile comment is
+    const gameText = await page.evaluate(() => {
+      if (typeof currentTime === 'undefined' || !currentTime.getFullYear) return null;
+      const d = currentTime, p = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    });
+    const gameReadAt = Date.now();
+    const gameMs = s => Date.parse(String(s).replace(' ', 'T') + 'Z');
+    const gameStart = gameText ? gameMs(gameText) : NaN;
 
     // use the Ladygram address this server's own page gives
     const gramUrl = await page.evaluate(() => window.LADYGRAM_BACKEND_URL || null) || GRAM_URL;
@@ -168,6 +204,10 @@ module.exports = async function runLG(page) {
     const Q_BLOCK = 'mutation BlockUser($id: Int!) { blockUser(id: $id) { id } }';
     const Q_REVIEWS = 'query GetProfileReviews($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id reviews(page: $page, first: $first) { data { id } } } }';
     const Q_DELETE_REVIEW = 'mutation ProfileDeleteUserReview($id: Int!) { deleteUserReview(id: $id) }';
+    // NEW
+    const Q_WALL = 'query GetProfileReviews($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id reviews(page: $page, first: $first) { paginatorInfo { hasMorePages } data { id fromUser { id } created_at } } } }';
+    const Q_COMMENT = 'mutation CommentPost($id: Int!, $text: String) { commentPost(id: $id, text: $text) { id } }';
+    const Q_WALL_COMMENT = 'mutation ProfilePostUserReview($user_id: Int!, $review: String!) { postUserReview(user_id: $user_id, review: $review) { id } }';
 
     // ---------- BLOCK + DELETE REVIEWS (all servers) ----------
     const taskStart = Date.now();
@@ -237,6 +277,91 @@ module.exports = async function runLG(page) {
 
     if (!doLikes) return;   // likes are for the International main only, and only when switched on
     t0 = Date.now();        // the likes get their full time limit
+
+    // ---------- COMMENTS (NEW) ----------
+    const emojiPool = [...COMMENTS].sort(() => Math.random() - 0.5);   // no repeats within a run
+    const postOpen = () => !postStopped && cm.post < POST_COMMENTS_PER_RUN;
+    const profOpen = () => !profStopped && cm.prof < PROFILE_COMMENTS_PER_RUN && Number.isFinite(gameStart);
+    let wallFails = 0;
+    if (PROFILE_COMMENTS_PER_RUN > 0 && !Number.isFinite(gameStart)) log('⚠️ Ladygram: could not read the game clock. No profile comments this run.');
+
+    // null = fine to comment, otherwise why not
+    async function wallBlock(u) {
+      const now = gameStart + (Date.now() - gameReadAt);
+      const windowMs = WALL_HOURS * 3600 * 1000;
+      for (let pageNo = 1; pageNo <= 5; pageNo++) {
+        const d = await gql('GetProfileReviews', Q_WALL, { id: Number(u.id), page: pageNo, first: 20 });
+        const rv = d.userById && d.userById.reviews;
+        if (!rv || !Array.isArray(rv.data)) throw new Error('her comment list is missing');
+        const mine = r => r.fromUser && Number(r.fromUser.id) === myId;
+        if (pageNo === 1 && rv.data.slice(0, WALL_NEWEST).some(mine)) return 'newest';
+        if (rv.data.some(r => mine(r) && !(now - gameMs(r.created_at) >= windowMs))) return 'recent';
+        const last = rv.data[rv.data.length - 1];
+        if (!rv.paginatorInfo || !rv.paginatorInfo.hasMorePages || !last || now - gameMs(last.created_at) >= windowMs) return null;
+      }
+      return 'unread';   // too many comments in 24 hours to check them all
+    }
+
+    async function tryComment(u, postId) {
+      const key = String(u.id);
+      if (stoppedBy || claimed.has(key)) return;
+      const high = Number(u.lady_level) >= PRIORITY_LEVEL;
+
+      if (postOpen()) {
+        claimed.add(key);
+        const text = emojiPool.pop();
+        try {
+          const d = await gql('CommentPost', Q_COMMENT, { id: Number(postId), text });
+          if (!d.commentPost || !d.commentPost.id) throw new Error('the game returned no comment');
+          cm.post++; if (high) cm.postHigh++;
+          log(`💬 Post comment to ${u.lady_name} (level ${u.lady_level}): ${text}`);
+        } catch (e) {
+          postStopped = true;
+          log(`⚠️ Post comment failed, no more post comments this run: ${String(e.message).slice(0, 200)}`);
+        }
+        return;
+      }
+
+      if (!profOpen()) return;
+      claimed.add(key);
+      let why;
+      try { why = await wallBlock(u); wallFails = 0; }
+      catch (e) {
+        cm.skipUnread++;
+        log(`⚠️ Could not read the profile of ${u.lady_name}, skipping her: ${String(e.message).slice(0, 160)}`);
+        if (++wallFails >= 3) { profStopped = true; log('⚠️ 3 profile read errors in a row. No more profile comments this run.'); }
+        return;
+      }
+      if (why === 'newest') { cm.skipNewest++; return; }
+      if (why === 'recent') { cm.skipRecent++; return; }
+      if (why === 'unread') { cm.skipUnread++; return; }
+
+      const text = emojiPool.pop();
+      try {
+        const d = await gql('ProfilePostUserReview', Q_WALL_COMMENT, { user_id: Number(u.id), review: text });
+        if (!d.postUserReview || !d.postUserReview.id) throw new Error('the game returned no comment');
+        cm.prof++; if (high) cm.profHigh++;
+        log(`📝 Profile comment to ${u.lady_name} (level ${u.lady_level}): ${text}`);
+      } catch (e) {
+        profStopped = true;
+        log(`⚠️ Profile comment failed, no more profile comments this run: ${String(e.message).slice(0, 200)}`);
+      }
+    }
+
+    const offer = (u, postId) => {
+      commentChain = commentChain
+        .then(() => tryComment(u, postId))
+        .catch(e => log(`⚠️ Comment step failed: ${String(e.message).slice(0, 160)}`));
+      return commentChain;
+    };
+
+    // whatever is left goes to lower-level ladies whose posts were just liked
+    commentLeftovers = async () => {
+      for (const o of [...others].sort(() => Math.random() - 0.5)) {
+        if (stoppedBy || (!postOpen() && !profOpen())) break;
+        await offer(o.u, o.postId);
+      }
+    };
 
     // one safe like. Returns true only if a NEW like was made.
     async function likeOnce(postId) {
@@ -331,6 +456,9 @@ module.exports = async function runLG(page) {
         tasks.push((async () => {
           if (!await likeOnce(c.id)) return;
           stats.liked++;
+          // NEW: high levels are commented as they turn up, the rest wait for the end
+          if (Number(u.lady_level) >= PRIORITY_LEVEL) offer(u, c.id);
+          else others.push({ u, postId: c.id });
           const lady = String(u.id);
           const turn = (ladyQueue.get(lady) || Promise.resolve()).then(() => likeProfile(u));
           ladyQueue.set(lady, turn);
@@ -349,12 +477,18 @@ module.exports = async function runLG(page) {
 
   await Promise.all(tasks);   // wait for the background work to finish
 
+  // NEW: finish the high-level comments, then use up what is left
+  await commentChain;
+  if (commentLeftovers) await commentLeftovers();
+
   // no likes this run: no likes summary, only an error if there was one
   if (!doLikes) { if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`); return; }
 
   // ---------- SUMMARY ----------
   const secs = Math.round((Date.now() - t0) / 1000);
   log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | ladies visited ${visited.size} | feed posts ${stats.scanned}/${MAX_POSTS} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
+  // NEW
+  log(`💬 Ladygram comments | posts ${cm.post}/${POST_COMMENTS_PER_RUN} (${PRIORITY_LEVEL}+: ${cm.postHigh}) | profiles ${cm.prof}/${PROFILE_COMMENTS_PER_RUN} (${PRIORITY_LEVEL}+: ${cm.profHigh}) | profiles skipped: ours in newest ${WALL_NEWEST} = ${cm.skipNewest}, within ${WALL_HOURS}h = ${cm.skipRecent}, could not check = ${cm.skipUnread}`);
   if (timedOut) log(`⏱️ Ladygram stopped by the time limit (${MAX_RUN_SECONDS}s). The next run carries on.`);
   if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
 };
