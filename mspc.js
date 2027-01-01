@@ -54,6 +54,11 @@ function gameBase() {
   return process.env.LP_BASE || DEFAULT_BASE;
 }
 
+// NEW (skip INT): true for the International account (no site, or ladypopular.com)
+function isInternational(account) {
+  return /^https?:\/\/(www\.)?ladypopular\.com\/?$/i.test(account.site || DEFAULT_SITE);
+}
+
 
 
 // ================================================================
@@ -649,6 +654,17 @@ async function logout(page, account) {
     );
 
     console.log(DIVIDER);
+
+
+
+    // NEW (skip INT): a quick check never logs in to International
+    if (QUICK_CHECK && isInternational(account)) {
+
+      console.log(`⏭️ ${account.name}: quick check skips International (no login).`);
+
+      continue;
+
+    }
 
 
 
